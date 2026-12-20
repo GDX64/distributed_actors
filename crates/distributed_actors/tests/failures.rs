@@ -1,8 +1,13 @@
 //! What happens when things go wrong: a child whose type is not registered,
-//! a child that panics, and an ask that is never answered.
+//! a child that panics, and asks that are never answered.
+
+mod common;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
+use common::test_on_both_runtimes;
+use distributed_actors::DEFAULT_ASK_TIMEOUT;
 use distributed_actors::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -62,12 +67,15 @@ enum SupervisorMsg {
     ExitReasons(ReplyTo<HashMap<String, ExitReason>>),
     /// Drops the reply handle without answering.
     Ignore(ReplyTo<u32>),
+    /// Keeps the reply handle and never answers.
+    Hold(ReplyTo<u32>),
 }
 
 #[derive(Default)]
 struct SupervisorState {
     fragile: Option<ActorRef<Fragile>>,
     exits: HashMap<String, ExitReason>,
+    held: Vec<ReplyTo<u32>>,
 }
 
 impl Actor for Supervisor {
@@ -106,6 +114,7 @@ impl Actor for Supervisor {
             }
             SupervisorMsg::ExitReasons(reply) => reply.send(state.exits.clone()),
             SupervisorMsg::Ignore(_reply) => {}
+            SupervisorMsg::Hold(reply) => state.held.push(reply),
         }
     }
 }
@@ -116,12 +125,13 @@ async fn exit_reason(supervisor: &ActorRef<Supervisor>, child: &str) -> ExitReas
         if let Some(reason) = exits.get(child) {
             return reason.clone();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!("`{child}` never exited");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+test_on_both_runtimes!(failures_are_reported_not_hidden);
+
 async fn failures_are_reported_not_hidden() {
     let app = App::builder()
         .register::<Fragile>()
@@ -152,4 +162,25 @@ async fn failures_are_reported_not_hidden() {
     );
 
     assert_eq!(app.shutdown().await, ExitReason::Stopped);
+}
+
+/// The default ask timeout, tested on paused time so it takes no real time.
+#[tokio::test(start_paused = true)]
+async fn unanswered_ask_times_out() {
+    let app = App::builder()
+        .mount::<Supervisor>(())
+        .await
+        .expect("root actor should mount");
+    let supervisor = app.root();
+
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        supervisor.ask(SupervisorMsg::Hold).await,
+        Err(AskError::Timeout)
+    );
+    assert!(started.elapsed() >= DEFAULT_ASK_TIMEOUT);
+
+    // The actor is still fine after a timed-out ask.
+    assert!(supervisor.ask(SupervisorMsg::ExitReasons).await.is_ok());
+    app.shutdown().await;
 }

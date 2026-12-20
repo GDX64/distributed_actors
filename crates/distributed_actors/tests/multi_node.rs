@@ -10,11 +10,11 @@
 //! - losing a node: `NodeLost` on both sides, orphaned children stopped,
 //!   and a reconnect working as a new session
 
-use std::collections::HashMap;
-use std::future::Future;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod common;
 
+use std::collections::HashMap;
+
+use common::{Recorder, eventually, test_on_both_runtimes};
 use distributed_actors::prelude::*;
 use distributed_actors::transport::InMemoryNetwork;
 use serde::{Deserialize, Serialize};
@@ -23,22 +23,9 @@ const NODE_A: NodeId = NodeId(1);
 const NODE_B: NodeId = NodeId(2);
 
 // ---------------------------------------------------------------------------
-// Resources. The recorder is shared by both nodes, since they run in the same
-// process; each node has its own name.
+// Resources. Each node has its own name; the recorder is shared by both
+// nodes, since they run in the same process.
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<String>>>);
-
-impl Recorder {
-    fn log(&self, entry: impl Into<String>) {
-        self.0.lock().unwrap().push(entry.into());
-    }
-
-    fn position(&self, entry: &str) -> Option<usize> {
-        self.0.lock().unwrap().iter().position(|e| e == entry)
-    }
-}
 
 #[derive(Clone)]
 struct NodeName(&'static str);
@@ -205,27 +192,12 @@ async fn two_nodes(net: &InMemoryNetwork, recorder: &Recorder) -> (AppHandle<Poo
     (node_a, node_b)
 }
 
-/// Retries `check` until it returns true, failing after two seconds.
-async fn eventually<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !check().await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for: {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+test_on_both_runtimes!(children_on_another_node);
+
 async fn children_on_another_node() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -277,7 +249,8 @@ async fn children_on_another_node() {
     node_b.stop();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+test_on_both_runtimes!(losing_a_node);
+
 async fn losing_a_node() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();

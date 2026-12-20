@@ -11,37 +11,17 @@
 //! - `ask` with a `ReplyTo`
 //! - shutdown: tasks dropped, children cleaned up before their parent
 
+mod common;
+
 use std::collections::HashMap;
-use std::future::Future;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::{Recorder, eventually, test_on_both_runtimes};
 use distributed_actors::prelude::*;
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// A node-local resource, given to actors through provide/inject.
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<String>>>);
-
-impl Recorder {
-    fn log(&self, entry: impl Into<String>) {
-        self.0.lock().unwrap().push(entry.into());
-    }
-
-    fn entries(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-
-    fn position(&self, entry: &str) -> Option<usize> {
-        self.entries().iter().position(|e| e == entry)
-    }
-}
-
 /// Logs a line to the recorder when dropped, to check that tasks are cancelled.
-struct DropGuard(Recorder, String);
+struct DropGuard(Recorder, String, u32);
 
 impl Drop for DropGuard {
     fn drop(&mut self) {
@@ -113,11 +93,13 @@ impl Actor for Worker {
                 let guard = DropGuard(
                     state.recorder.clone(),
                     format!("worker {} task dropped", state.id),
+                    state.id,
                 );
                 ctx.spawn_task(
                     async move {
-                        let _guard = guard;
+                        guard.0.log(format!("worker {} task started", guard.2));
                         std::future::pending::<()>().await;
+                        drop(guard);
                     },
                     |()| WorkerMsg::Computed(0),
                 );
@@ -209,23 +191,8 @@ impl Actor for Pool {
 // The test
 // ---------------------------------------------------------------------------
 
-/// Retries `check` until it returns true, failing after one second.
-async fn eventually<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    while !check().await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for: {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
+test_on_both_runtimes!(worker_pool_lifecycle);
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn worker_pool_lifecycle() {
     let recorder = Recorder::default();
 
@@ -267,10 +234,10 @@ async fn worker_pool_lifecycle() {
 
     // Shutdown drops running tasks and cleans up children before their parent.
     pool.send(PoolMsg::HangAll);
-    // The pool handles messages in order, so once this ask returns it has
-    // forwarded Hang. Then give the worker a moment to start the task.
-    pool.ask(PoolMsg::WorkerCount).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    eventually("worker 2 started its task", || async {
+        recorder.contains("worker 2 task started")
+    })
+    .await;
 
     app.shutdown().await;
 

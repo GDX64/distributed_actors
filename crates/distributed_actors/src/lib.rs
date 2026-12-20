@@ -22,7 +22,7 @@ mod runtime;
 pub mod transport;
 
 pub use actor::{Actor, ExitReason};
-pub use actor_ref::{ActorRef, AskError, ReplyTo};
+pub use actor_ref::{ActorRef, AskError, DEFAULT_ASK_TIMEOUT, ReplyTo};
 pub use app::{App, AppBuilder, AppHandle, MountError, NodeHandle};
 pub use context::{Ctx, Setup};
 pub use ids::{ActorAddr, ActorId, NodeId};
