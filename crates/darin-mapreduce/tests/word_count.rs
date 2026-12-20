@@ -9,7 +9,7 @@
 //!   including the map it had finished, and the result is still right
 //! - a map that returns an error fails the job, not the coordinator
 //! - several job types on one cluster, and a job no node is set up for
-//! - every worker lost
+//! - every worker lost, seen through the coordinator's events
 
 mod common;
 
@@ -23,7 +23,7 @@ use darin::Error;
 use darin::prelude::*;
 use darin::transport::InMemoryNetwork;
 use darin_mapreduce::{
-    AppBuilderExt, Coordinator, CoordinatorArgs, CoordinatorMsg, Job, Jobs, Status,
+    AppBuilderExt, Coordinator, CoordinatorArgs, CoordinatorMsg, Job, JobEvent, Jobs, Status,
 };
 use tokio::sync::watch;
 
@@ -293,6 +293,7 @@ async fn node_lost_mid_job() {
     })
     .await;
 
+    let mut events = cluster.coordinator().subscribe();
     let node_3 = cluster.workers[1].take().unwrap();
     let job = run(&cluster, &TEXT);
     let crash = async {
@@ -310,6 +311,19 @@ async fn node_lost_mid_job() {
     let healthy = recorder.starting_with("node-2 mapped") + recorder.starting_with("node-4 mapped");
     assert_eq!(healthy, TEXT.len());
     assert_eq!(cluster.status().await.live_workers, 2);
+
+    // Subscribers saw the loss, then the job finish.
+    assert!(matches!(
+        events.next().await,
+        Some(JobEvent::WorkerLost {
+            node: NodeId(3),
+            reason: ExitReason::NodeLost
+        })
+    ));
+    assert!(matches!(
+        events.next().await,
+        Some(JobEvent::Finished { ok: true, .. })
+    ));
 
     // The coordinator goes on with the nodes it has left.
     assert_eq!(
@@ -344,13 +358,24 @@ async fn every_worker_lost() {
     let recorder = Recorder::default();
     let mut cluster = Cluster::start(&net, &recorder, |_| Behavior::Normal).await;
 
+    // Subscribed before the nodes stop, so no loss is missed.
+    let mut events = cluster.coordinator().subscribe();
     for index in 0..WORKERS.len() {
         cluster.stop_worker(index);
     }
-    eventually("every worker reported lost", || async {
-        cluster.status().await.live_workers == 0
-    })
-    .await;
+    let mut lost = Vec::new();
+    while lost.len() < WORKERS.len() {
+        match events.next().await {
+            Some(JobEvent::WorkerLost { node, reason }) => {
+                assert_eq!(reason, ExitReason::NodeLost);
+                lost.push(node);
+            }
+            Some(_) => {}
+            None => panic!("the coordinator stopped"),
+        }
+    }
+    lost.sort_by_key(|node| node.0);
+    assert_eq!(lost, WORKERS);
 
     assert_eq!(
         run(&cluster, &TEXT).await,

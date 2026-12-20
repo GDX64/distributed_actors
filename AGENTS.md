@@ -19,7 +19,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   - `runtime.rs`: each actor's run loop and its shutdown order
   - `node.rs`: routes frames to actors, pending asks, lost peers
   - `frame.rs`: the wire protocol between nodes
-  - `actor_ref.rs`: `ActorRef` (`send`, `ask`, `stop`) and `ReplyTo`
+  - `actor_ref.rs`: `ActorRef` (`send`, `ask`, `stop`, `subscribe`) and `ReplyTo`
+  - `events.rs`: `Events`, an event subscription held outside any actor
   - `transport/`: the `Transport` trait and `InMemoryNetwork`
   - `app.rs`: `App::builder()`, `mount`, `start`
   - `error.rs`: `darin::Error`

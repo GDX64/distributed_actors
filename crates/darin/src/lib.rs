@@ -23,6 +23,7 @@ mod app;
 mod codec;
 mod context;
 mod error;
+mod events;
 mod frame;
 mod ids;
 mod node;
@@ -34,10 +35,12 @@ pub use actor_ref::{ActorRef, DEFAULT_ASK_TIMEOUT, ReplyTo};
 pub use app::{App, AppBuilder, AppHandle, NodeHandle};
 pub use context::{Ctx, Setup};
 pub use error::Error;
+pub use events::Events;
 pub use ids::{ActorAddr, ActorId, NodeId};
 
 pub mod prelude {
     pub use crate::{
-        Actor, ActorRef, App, AppHandle, Ctx, ExitReason, NodeHandle, NodeId, ReplyTo, Setup,
+        Actor, ActorRef, App, AppHandle, Ctx, Events, ExitReason, NodeHandle, NodeId, ReplyTo,
+        Setup,
     };
 }

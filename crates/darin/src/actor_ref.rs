@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::actor::Actor;
 use crate::codec;
 use crate::error::Error;
+use crate::events::Events;
 use crate::frame::{Frame, ReplyAddr};
 use crate::ids::ActorAddr;
 use crate::node::Node;
@@ -49,6 +50,12 @@ impl<A> ActorRef<A> {
 }
 
 impl<A: Actor> ActorRef<A> {
+    /// Subscribes to the actor's events from outside any actor. Inside an
+    /// actor, use `ctx.on_event` instead, which maps events into messages.
+    pub fn subscribe(&self) -> Events<A> {
+        Events::new(self.node.clone(), self.addr)
+    }
+
     /// Sends a message without waiting for anything.
     pub fn send(&self, msg: A::Msg) {
         self.node.send(

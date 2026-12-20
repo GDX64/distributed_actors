@@ -49,7 +49,7 @@ pub(crate) fn factory_for<A: Actor>() -> Factory {
         let (inbox, frames) = mpsc::unbounded_channel();
         // Registered before the actor runs, so frames sent right after the
         // spawn are queued for it.
-        node.inner.actors.lock().unwrap().insert(me.actor, inbox);
+        node.register(me.actor, inbox);
         tokio::spawn(run_actor::<A>(node.clone(), me, spawned, frames));
     })
 }
@@ -185,6 +185,12 @@ impl Node {
 
     pub(crate) fn forget_request(&self, request: RequestId) {
         self.inner.pending.lock().unwrap().remove(&request);
+    }
+
+    /// Routes frames for `actor` to `inbox`. Used by actors and by
+    /// subscriptions held outside actors.
+    pub(crate) fn register(&self, actor: ActorId, inbox: UnboundedSender<Frame>) {
+        self.inner.actors.lock().unwrap().insert(actor, inbox);
     }
 
     pub(crate) fn unregister(&self, actor: ActorId) {
