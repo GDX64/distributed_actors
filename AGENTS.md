@@ -1,0 +1,69 @@
+# AGENTS.md
+
+Darin is a Rust library for distributed actors with a component-style
+lifecycle and hooks, inspired by Vue/React components and Erlang supervision.
+The name comes from Ricardo Darín, the actor who is in every movie.
+
+## Layout
+
+- `crates/darin`: the only crate for now. The workspace uses `crates/*`, so
+  new crates go there.
+- `crates/darin/src`:
+  - `actor.rs`: the `Actor` trait and `ExitReason`
+  - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
+    `on_exit`, `spawn_task`, `emit`, `provide`, `inject`, `resource`, ...)
+  - `runtime.rs`: each actor's run loop and its shutdown order
+  - `node.rs`: routes frames to actors, pending asks, lost peers
+  - `frame.rs`: the wire protocol between nodes
+  - `actor_ref.rs`: `ActorRef` (`send`, `ask`, `stop`) and `ReplyTo`
+  - `transport/`: the `Transport` trait and `InMemoryNetwork`
+  - `app.rs`: `App::builder()`, `mount`, `start`
+  - `error.rs`: `darin::Error`
+- `crates/darin/tests`: integration tests, with shared helpers in `common/`.
+
+## Commands
+
+```bash
+cargo build
+cargo test
+cargo clippy --all-targets
+cargo fmt
+```
+
+Keep clippy at zero warnings and run `cargo fmt` before committing.
+
+## Design rules
+
+- **Everything is remote.** Every interaction between actors is a serialized
+  `Frame`, even on one node. Frames a node sends to itself skip the transport
+  but are still serialized. Don't add shortcuts for local actors.
+- **State changes only in `handle`**, which is synchronous and handles one
+  message at a time. Async work goes in `ctx.spawn_task`, whose result comes
+  back as a message. Hook callbacks map things into the actor's own `Msg`;
+  they never touch state.
+- **Nothing outlives its owner.** Children, subscriptions, tasks and timers
+  belong to the actor and are cleaned up when it stops, in this order: drop
+  tasks, stop children, run cleanup hooks, notify watchers and the parent.
+- **Transports only move bytes** between nodes, in order, at most once, and
+  report peers going up and down. Actor semantics live in the node.
+- **Nodes are peers.** There is no master node; hierarchy comes from the
+  actor tree. Coordination, when needed, should be built from actors.
+- **Errors are values.** `setup` and `handle` return `Result<_, darin::Error>`.
+  `darin::Error` is serializable because it crosses nodes, so it holds
+  messages, not source errors. Missing values are `Ok(None)`; wrong types are
+  errors.
+- **Two ways to share values**, both by string key: node resources
+  (`provide_resource` / `resource`, anything, node-local) and subtree values
+  (`provide` / `inject`, serializable, inherited by descendants on any node).
+
+## Tests
+
+- The project is driven by a few integration tests rather than many unit
+  tests. Add a scenario to `crates/darin/tests` for each new feature.
+- Wrap each scenario in `test_on_both_runtimes!(name)`. It runs once on
+  paused tokio time (deterministic, timeouts are instant) and once on four
+  worker threads with the real clock.
+- Never wait with a fixed sleep. Wait for an observable signal with
+  `eventually(...)` or a logged entry in the shared `Recorder`.
+- Several nodes in one test: give each an `InMemoryNetwork` endpoint, and
+  use `disconnect` / `reconnect` to simulate network failures.
