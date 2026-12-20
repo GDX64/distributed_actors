@@ -1,0 +1,95 @@
+//! The wire protocol between nodes. Every interaction between actors is one
+//! of these frames, serialized and sent through the transport.
+
+use serde::{Deserialize, Serialize};
+
+use crate::actor::ExitReason;
+use crate::actor_ref::AskError;
+use crate::ids::{ActorAddr, ActorId, NodeId, RequestId, SubscriptionId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum SubscriptionKind {
+    Event,
+    Exit,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct Subscription {
+    pub id: SubscriptionId,
+    pub subscriber: ActorAddr,
+    pub kind: SubscriptionKind,
+}
+
+/// Where a reply to an `ask` must be sent.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct ReplyAddr {
+    pub node: NodeId,
+    pub request: RequestId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Frame {
+    /// Create an actor. It waits for `Start` before running `setup`.
+    Spawn {
+        actor: ActorId,
+        type_name: String,
+        args: Vec<u8>,
+        parent: Option<ActorAddr>,
+    },
+    /// Sent by the parent once the call that spawned the actor has returned,
+    /// so subscriptions registered in that call are in place before `setup`.
+    Start {
+        to: ActorId,
+    },
+    /// A user message. `reply` is set for asks, so the request can fail fast
+    /// if the message cannot be delivered.
+    Deliver {
+        to: ActorId,
+        payload: Vec<u8>,
+        reply: Option<ReplyAddr>,
+    },
+    Event {
+        to: ActorId,
+        subscription: SubscriptionId,
+        payload: Vec<u8>,
+    },
+    Subscribe {
+        to: ActorId,
+        subscription: Subscription,
+    },
+    /// Sent to an exit subscriber when the actor it watches has stopped.
+    Exited {
+        to: ActorId,
+        from: ActorAddr,
+        subscription: SubscriptionId,
+        reason: ExitReason,
+    },
+    /// Sent to the parent when one of its children has fully stopped.
+    ChildExited {
+        to: ActorId,
+        child: ActorAddr,
+    },
+    Stop {
+        to: ActorId,
+    },
+    Reply {
+        request: RequestId,
+        result: Result<Vec<u8>, AskError>,
+    },
+}
+
+impl Frame {
+    /// The actor this frame is for, when it is for an existing actor.
+    pub(crate) fn target(&self) -> Option<ActorId> {
+        match self {
+            Frame::Start { to }
+            | Frame::Deliver { to, .. }
+            | Frame::Event { to, .. }
+            | Frame::Subscribe { to, .. }
+            | Frame::Exited { to, .. }
+            | Frame::ChildExited { to, .. }
+            | Frame::Stop { to } => Some(*to),
+            Frame::Spawn { .. } | Frame::Reply { .. } => None,
+        }
+    }
+}

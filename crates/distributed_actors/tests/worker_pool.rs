@@ -225,7 +225,7 @@ where
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn worker_pool_lifecycle() {
     let recorder = Recorder::default();
 
@@ -284,8 +284,14 @@ async fn worker_pool_lifecycle() {
         .position("pool cleanup")
         .expect("pool should be cleaned up on shutdown");
 
-    assert!(task_dropped < worker_cleanup, "tasks are dropped before cleanup hooks run");
-    assert!(worker_cleanup < pool_cleanup, "children are cleaned up before their parent");
+    assert!(
+        task_dropped < worker_cleanup,
+        "tasks are dropped before cleanup hooks run"
+    );
+    assert!(
+        worker_cleanup < pool_cleanup,
+        "children are cleaned up before their parent"
+    );
 
     // Nothing is left alive after shutdown.
     assert!(pool.ask(PoolMsg::WorkerCount).await.is_err());
