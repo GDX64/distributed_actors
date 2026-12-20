@@ -1,0 +1,10 @@
+[package]
+name = "distributed_actors"
+description = "Actors with a component-style lifecycle and hooks"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+tokio.workspace = true
