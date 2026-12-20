@@ -7,14 +7,14 @@ use crate::actor::{Actor, ExitReason};
 use crate::actor_ref::ActorRef;
 use crate::codec::{self, DecodeError};
 use crate::frame::{Frame, Subscription, SubscriptionKind};
-use crate::ids::{ActorAddr, SubscriptionId};
+use crate::ids::{ActorAddr, NodeId, SubscriptionId};
 use crate::node::Node;
 
 /// The context `setup` receives. The same hooks are available in `handle`.
 pub type Setup<A> = Ctx<A>;
 
 type EventHandler<A> = Box<dyn Fn(&Node, &[u8]) -> Result<<A as Actor>::Msg, DecodeError> + Send>;
-type ExitHandler<A> = Box<dyn FnOnce(ExitReason) -> <A as Actor>::Msg + Send>;
+pub(crate) type ExitHandler<A> = Box<dyn FnOnce(ExitReason) -> <A as Actor>::Msg + Send>;
 
 /// An actor's context: its hooks, children, subscriptions and tasks.
 /// Everything registered here lives no longer than the actor.
@@ -74,11 +74,23 @@ impl<A: Actor> Ctx<A> {
         self.cleanups.push(Box::new(cleanup));
     }
 
-    /// Spawns a child actor. It starts once the current `setup` or `handle`
-    /// call returns, so subscriptions registered in the same call never miss
-    /// an event. Messages sent to it before then are queued.
+    /// The node this actor runs on.
+    pub fn node_id(&self) -> NodeId {
+        self.node.id()
+    }
+
+    /// Spawns a child actor on this node. It starts once the current `setup`
+    /// or `handle` call returns, so subscriptions registered in the same call
+    /// never miss an event. Messages sent to it before then are queued.
     pub fn spawn_child<C: Actor>(&mut self, args: C::Args) -> ActorRef<C> {
-        let child = self.node.new_actor_addr();
+        self.spawn_child_on(self.node.id(), args)
+    }
+
+    /// Spawns a child actor on node `host`, which must have `C` registered.
+    /// Behaves like [`spawn_child`](Self::spawn_child); if the node cannot be
+    /// reached, `on_exit` reports [`ExitReason::NodeLost`].
+    pub fn spawn_child_on<C: Actor>(&mut self, host: NodeId, args: C::Args) -> ActorRef<C> {
+        let child = self.node.new_actor_addr(host);
         self.node.send(
             child.node,
             &Frame::Spawn {
@@ -179,6 +191,48 @@ impl<A: Actor> Ctx<A> {
             self.event_handlers.remove(&id);
             self.exit_handlers.remove(&id);
         }
+    }
+
+    pub(crate) fn remove_subscriber(&mut self, subscriber: ActorAddr) {
+        self.event_subscribers
+            .retain(|s| s.subscriber != subscriber);
+        self.exit_subscribers.retain(|s| s.subscriber != subscriber);
+    }
+
+    /// Forgets everything on a lost node: subscribers, children and watched
+    /// actors. Returns the exit handlers to run for the watched actors.
+    pub(crate) fn lose_node(&mut self, node: NodeId) -> Vec<ExitHandler<A>> {
+        self.event_subscribers.retain(|s| s.subscriber.node != node);
+        self.exit_subscribers.retain(|s| s.subscriber.node != node);
+        self.children.retain(|c| c.node != node);
+        let lost: Vec<ActorAddr> = self
+            .watching
+            .keys()
+            .filter(|a| a.node == node)
+            .copied()
+            .collect();
+        let mut handlers = Vec::new();
+        for target in lost {
+            for id in self.watching.remove(&target).unwrap_or_default() {
+                self.event_handlers.remove(&id);
+                handlers.extend(self.exit_handlers.remove(&id));
+            }
+        }
+        handlers
+    }
+
+    /// Tells every actor this one watches that it no longer listens.
+    pub(crate) fn unsubscribe_all(&mut self) {
+        for target in self.watching.keys() {
+            self.node.send(
+                target.node,
+                &Frame::Unsubscribe {
+                    to: target.actor,
+                    subscriber: self.me,
+                },
+            );
+        }
+        self.watching.clear();
     }
 
     /// Starts the children spawned during the call that just returned.

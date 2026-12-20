@@ -79,7 +79,7 @@ impl<A: Actor> ActorRef<A> {
         if self.node.is_stopped() {
             return Err(AskError::NodeStopped);
         }
-        let (request, response) = self.node.register_request();
+        let (request, response) = self.node.register_request(self.addr.node);
         let reply_addr = ReplyAddr {
             node: self.node.id(),
             request,
@@ -222,6 +222,8 @@ pub enum AskError {
     ActorStopped,
     /// The local node has stopped.
     NodeStopped,
+    /// The node hosting the actor became unreachable.
+    NodeLost,
     /// The message or the reply could not be decoded.
     Decode(String),
 }
@@ -234,6 +236,7 @@ impl fmt::Display for AskError {
             AskError::ActorNotFound => write!(f, "the actor does not exist"),
             AskError::ActorStopped => write!(f, "the actor was stopping"),
             AskError::NodeStopped => write!(f, "the node has stopped"),
+            AskError::NodeLost => write!(f, "the actor's node is unreachable"),
             AskError::Decode(e) => write!(f, "could not decode: {e}"),
         }
     }

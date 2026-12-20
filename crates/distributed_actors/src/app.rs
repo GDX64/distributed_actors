@@ -6,9 +6,12 @@ use crate::actor::{Actor, ExitReason};
 use crate::actor_ref::ActorRef;
 use crate::codec;
 use crate::frame::Frame;
+use crate::ids::NodeId;
 use crate::node::{Factory, Node, Resources, RootStatus, factory_for};
+use crate::transport::{NoNetwork, Transport};
 
-/// Entry point: configure a node, then mount the root actor.
+/// Entry point: configure a node, then mount the root actor, or start the
+/// node without one to host actors spawned from other nodes.
 pub struct App;
 
 impl App {
@@ -17,13 +20,37 @@ impl App {
     }
 }
 
-#[derive(Default)]
 pub struct AppBuilder {
+    node_id: NodeId,
+    transport: Box<dyn Transport>,
     registry: HashMap<&'static str, Factory>,
     resources: Resources,
 }
 
+impl Default for AppBuilder {
+    fn default() -> Self {
+        Self {
+            node_id: NodeId(1),
+            transport: Box::new(NoNetwork),
+            registry: HashMap::new(),
+            resources: Resources::new(),
+        }
+    }
+}
+
 impl AppBuilder {
+    /// This node's id, unique in the cluster. Defaults to 1.
+    pub fn node_id(mut self, id: NodeId) -> Self {
+        self.node_id = id;
+        self
+    }
+
+    /// How this node reaches its peers. Defaults to no network.
+    pub fn transport(mut self, transport: impl Transport) -> Self {
+        self.transport = Box::new(transport);
+        self
+    }
+
     /// Allows this node to host actors of type `A`. The root actor is
     /// registered automatically.
     pub fn register<A: Actor>(mut self) -> Self {
@@ -41,13 +68,9 @@ impl AppBuilder {
     /// Starts the node and the root actor, and waits until the root's
     /// `setup` has finished.
     pub async fn mount<A: Actor>(self, args: A::Args) -> Result<AppHandle<A>, MountError> {
-        let AppBuilder {
-            registry,
-            resources,
-        } = self.register::<A>();
-        let node = Node::start(registry, resources);
+        let node = self.register::<A>().into_node();
 
-        let root = node.new_actor_addr();
+        let root = node.new_actor_addr(node.id());
         node.send(
             root.node,
             &Frame::Spawn {
@@ -78,6 +101,35 @@ impl AppBuilder {
                 Err(MountError(ExitReason::Stopped))
             }
         }
+    }
+
+    /// Starts the node without a root actor. It hosts actors spawned on it
+    /// from other nodes.
+    pub fn start(self) -> NodeHandle {
+        NodeHandle {
+            node: self.into_node(),
+        }
+    }
+
+    fn into_node(self) -> Node {
+        Node::start(self.node_id, self.transport, self.registry, self.resources)
+    }
+}
+
+/// A node started without a root actor.
+pub struct NodeHandle {
+    node: Node,
+}
+
+impl NodeHandle {
+    pub fn id(&self) -> NodeId {
+        self.node.id()
+    }
+
+    /// Stops the node at once. Its actors run their cleanup hooks, and other
+    /// nodes see this one as lost.
+    pub fn stop(self) {
+        self.node.stop();
     }
 }
 

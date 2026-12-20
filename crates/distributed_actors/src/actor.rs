@@ -44,4 +44,7 @@ pub enum ExitReason {
     SpawnFailed(String),
     /// The actor did not exist when it was watched.
     NotFound,
+    /// The node hosting the actor became unreachable. For a child, this is
+    /// also why it stops when its parent's node is lost.
+    NodeLost,
 }

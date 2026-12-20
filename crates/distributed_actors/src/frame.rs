@@ -57,6 +57,11 @@ pub(crate) enum Frame {
         to: ActorId,
         subscription: Subscription,
     },
+    /// Removes every subscription `subscriber` holds on the actor.
+    Unsubscribe {
+        to: ActorId,
+        subscriber: ActorAddr,
+    },
     /// Sent to an exit subscriber when the actor it watches has stopped.
     Exited {
         to: ActorId,
@@ -76,6 +81,11 @@ pub(crate) enum Frame {
         request: RequestId,
         result: Result<Vec<u8>, AskError>,
     },
+    /// Given by a node to its own actors when a peer is lost. Never sent
+    /// between nodes.
+    PeerDown {
+        node: NodeId,
+    },
 }
 
 impl Frame {
@@ -86,10 +96,11 @@ impl Frame {
             | Frame::Deliver { to, .. }
             | Frame::Event { to, .. }
             | Frame::Subscribe { to, .. }
+            | Frame::Unsubscribe { to, .. }
             | Frame::Exited { to, .. }
             | Frame::ChildExited { to, .. }
             | Frame::Stop { to } => Some(*to),
-            Frame::Spawn { .. } | Frame::Reply { .. } => None,
+            Frame::Spawn { .. } | Frame::Reply { .. } | Frame::PeerDown { .. } => None,
         }
     }
 }

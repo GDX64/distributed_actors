@@ -6,7 +6,9 @@
 //!
 //! Everything addressed to an [`ActorRef`] is serialized and goes through a
 //! transport, even on a single node, so local and remote actors follow the
-//! same code path. The only transport for now is an in-memory loopback.
+//! same code path. Frames a node sends to itself skip the transport but are
+//! still serialized; [`transport::InMemoryNetwork`] connects several nodes in
+//! one process.
 
 mod actor;
 mod actor_ref;
@@ -17,14 +19,17 @@ mod frame;
 mod ids;
 mod node;
 mod runtime;
-mod transport;
+pub mod transport;
 
 pub use actor::{Actor, ExitReason};
 pub use actor_ref::{ActorRef, AskError, ReplyTo};
-pub use app::{App, AppBuilder, AppHandle, MountError};
+pub use app::{App, AppBuilder, AppHandle, MountError, NodeHandle};
 pub use context::{Ctx, Setup};
 pub use ids::{ActorAddr, ActorId, NodeId};
 
 pub mod prelude {
-    pub use crate::{Actor, ActorRef, App, AppHandle, AskError, Ctx, ExitReason, ReplyTo, Setup};
+    pub use crate::{
+        Actor, ActorRef, App, AppHandle, AskError, Ctx, ExitReason, NodeHandle, NodeId, ReplyTo,
+        Setup,
+    };
 }

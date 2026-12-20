@@ -13,7 +13,7 @@ use crate::actor_ref::AskError;
 use crate::codec;
 use crate::context::Ctx;
 use crate::frame::{Frame, ReplyAddr};
-use crate::ids::ActorAddr;
+use crate::ids::{ActorAddr, NodeId};
 use crate::node::{Node, RootStatus};
 
 /// How long an actor waits for its children to stop during shutdown.
@@ -30,8 +30,8 @@ pub(crate) async fn run_actor<A: Actor>(
     let mut state = None;
 
     let reason = match wait_for_start(&mut ctx, &mut inbox).await {
-        Some(early) => run(&mut ctx, &mut state, args, early, &mut inbox).await,
-        None => ExitReason::Stopped,
+        Ok(early) => run(&mut ctx, &mut state, args, early, &mut inbox).await,
+        Err(reason) => reason,
     };
     shut_down::<A>(&mut ctx, state.as_mut(), &mut inbox, reason).await;
 }
@@ -41,16 +41,24 @@ pub(crate) async fn run_actor<A: Actor>(
 async fn wait_for_start<A: Actor>(
     ctx: &mut Ctx<A>,
     inbox: &mut UnboundedReceiver<Frame>,
-) -> Option<VecDeque<Frame>> {
+) -> Result<VecDeque<Frame>, ExitReason> {
     let mut early = VecDeque::new();
     loop {
-        match inbox.recv().await? {
-            Frame::Start { .. } => return Some(early),
-            Frame::Stop { .. } => return None,
-            Frame::Subscribe { subscription, .. } => ctx.add_subscriber(subscription),
-            frame => early.push_back(frame),
+        match inbox.recv().await {
+            Some(Frame::Start { .. }) => return Ok(early),
+            Some(Frame::Stop { .. }) | None => return Err(ExitReason::Stopped),
+            Some(Frame::PeerDown { node }) if parent_on(ctx, node) => {
+                return Err(ExitReason::NodeLost);
+            }
+            Some(Frame::Subscribe { subscription, .. }) => ctx.add_subscriber(subscription),
+            Some(frame) => early.push_back(frame),
         }
     }
+}
+
+/// Whether this actor's parent runs on `node`.
+fn parent_on<A: Actor>(ctx: &Ctx<A>, node: NodeId) -> bool {
+    ctx.parent.is_some_and(|parent| parent.node == node)
 }
 
 enum Next<M> {
@@ -161,6 +169,23 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             ctx.add_subscriber(subscription);
             None
         }
+        Frame::Unsubscribe { subscriber, .. } => {
+            ctx.remove_subscriber(subscriber);
+            None
+        }
+        Frame::PeerDown { node } => {
+            // A child never outlives its parent, even when the parent's node
+            // is cut off rather than stopped.
+            if parent_on(ctx, node) {
+                return Some(ExitReason::NodeLost);
+            }
+            for handler in ctx.lose_node(node) {
+                if let Some(reason) = dispatch(ctx, state, handler(ExitReason::NodeLost)) {
+                    return Some(reason);
+                }
+            }
+            None
+        }
         Frame::Stop { .. } => Some(ExitReason::Stopped),
         Frame::Start { .. } | Frame::Spawn { .. } | Frame::Reply { .. } => None,
     }
@@ -222,6 +247,8 @@ async fn shut_down<A: Actor>(
         );
     }
 
+    ctx.unsubscribe_all();
+
     // From here on, frames for this actor are dead letters.
     ctx.node.unregister(ctx.me.actor);
     inbox.close();
@@ -260,6 +287,10 @@ fn reject_while_stopping<A: Actor>(ctx: &mut Ctx<A>, frame: Frame) {
             reply: Some(reply), ..
         } => reply_error(&ctx.node, reply, AskError::ActorStopped),
         Frame::Subscribe { subscription, .. } => ctx.add_subscriber(subscription),
+        Frame::Unsubscribe { subscriber, .. } => ctx.remove_subscriber(subscriber),
+        Frame::PeerDown { node } => {
+            ctx.lose_node(node);
+        }
         _ => {}
     }
 }

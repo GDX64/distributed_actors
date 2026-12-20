@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use bytes::Bytes;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -13,16 +14,22 @@ use crate::actor::{Actor, ExitReason};
 use crate::actor_ref::AskError;
 use crate::codec;
 use crate::frame::{Frame, SubscriptionKind};
-use crate::ids::{ActorAddr, ActorId, NodeId, RequestId};
+use crate::ids::{ActorAddr, ActorId, NodeId, RequestId, new_incarnation};
 use crate::runtime::run_actor;
-use crate::transport::{Loopback, Transport};
+use crate::transport::{Outbound, Transport, TransportEvent};
 
 /// Creates an actor of one registered type from its serialized args.
 pub(crate) type Factory = Arc<dyn Fn(&Node, ActorAddr, Vec<u8>, Option<ActorAddr>) + Send + Sync>;
 
 pub(crate) type Resources = HashMap<TypeId, Box<dyn Any + Send + Sync>>;
 
-type PendingReply = oneshot::Sender<Result<Vec<u8>, AskError>>;
+type ReplySender = oneshot::Sender<Result<Vec<u8>, AskError>>;
+
+struct PendingAsk {
+    /// The node the ask was sent to, so the ask fails if that node is lost.
+    target: NodeId,
+    reply: ReplySender,
+}
 
 pub(crate) fn factory_for<A: Actor>() -> Factory {
     Arc::new(|node, me, args, parent| {
@@ -43,11 +50,15 @@ pub(crate) enum RootStatus {
 
 pub(crate) struct NodeInner {
     id: NodeId,
-    transport: Box<dyn Transport>,
+    incarnation: u64,
+    /// Frames this node sends to itself skip the transport, but are still
+    /// serialized.
+    local: UnboundedSender<TransportEvent>,
+    outbound: Arc<dyn Outbound>,
     registry: HashMap<&'static str, Factory>,
     resources: Resources,
     actors: Mutex<HashMap<ActorId, UnboundedSender<Frame>>>,
-    pending: Mutex<HashMap<RequestId, PendingReply>>,
+    pending: Mutex<HashMap<RequestId, PendingAsk>>,
     /// Why actors that failed to spawn are gone, for late exit subscribers.
     tombstones: Mutex<HashMap<ActorId, ExitReason>>,
     next_id: AtomicU64,
@@ -62,14 +73,20 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    /// Starts a node on the loopback transport.
-    pub(crate) fn start(registry: HashMap<&'static str, Factory>, resources: Resources) -> Node {
-        let id = NodeId(1);
-        let (inbox, frames) = mpsc::unbounded_channel();
+    pub(crate) fn start(
+        id: NodeId,
+        transport: Box<dyn Transport>,
+        registry: HashMap<&'static str, Factory>,
+        resources: Resources,
+    ) -> Node {
+        let (local, events) = mpsc::unbounded_channel();
+        let outbound = transport.start(id, local.clone());
         let node = Node {
             inner: Arc::new(NodeInner {
                 id,
-                transport: Box::new(Loopback { node: id, inbox }),
+                incarnation: new_incarnation(),
+                local,
+                outbound,
                 registry,
                 resources,
                 actors: Mutex::new(HashMap::new()),
@@ -81,7 +98,7 @@ impl Node {
                 router: Mutex::new(None),
             }),
         };
-        let router = tokio::spawn(route_incoming(node.clone(), frames));
+        let router = tokio::spawn(route_incoming(node.clone(), events));
         *node.inner.router.lock().unwrap() = Some(router);
         node
     }
@@ -90,15 +107,19 @@ impl Node {
         self.inner.id
     }
 
-    /// A new id, unique on this node, for actors, requests and subscriptions.
+    /// A new number, unique on this node, for requests and subscriptions.
     pub(crate) fn next_id(&self) -> u64 {
         self.inner.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn new_actor_addr(&self) -> ActorAddr {
+    /// A new address for an actor this node spawns on `host`.
+    pub(crate) fn new_actor_addr(&self, host: NodeId) -> ActorAddr {
         ActorAddr {
-            node: self.id(),
-            actor: ActorId(self.next_id()),
+            node: host,
+            actor: ActorId {
+                origin: self.inner.incarnation,
+                seq: self.next_id(),
+            },
         }
     }
 
@@ -107,8 +128,17 @@ impl Node {
     }
 
     pub(crate) fn send(&self, to: NodeId, frame: &Frame) {
-        if !self.is_stopped() {
-            self.inner.transport.send(to, codec::encode(frame));
+        if self.is_stopped() {
+            return;
+        }
+        let bytes = Bytes::from(codec::encode(frame));
+        if to == self.id() {
+            let _ = self.inner.local.send(TransportEvent::Frame {
+                from: to,
+                frame: bytes,
+            });
+        } else if self.inner.outbound.send(to, bytes).is_err() {
+            self.undeliverable(to, frame);
         }
     }
 
@@ -122,11 +152,16 @@ impl Node {
 
     pub(crate) fn register_request(
         &self,
+        target: NodeId,
     ) -> (RequestId, oneshot::Receiver<Result<Vec<u8>, AskError>>) {
         let request = RequestId(self.next_id());
-        let (tx, rx) = oneshot::channel();
-        self.inner.pending.lock().unwrap().insert(request, tx);
-        (request, rx)
+        let (reply, response) = oneshot::channel();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(request, PendingAsk { target, reply });
+        (request, response)
     }
 
     pub(crate) fn forget_request(&self, request: RequestId) {
@@ -145,9 +180,12 @@ impl Node {
         self.inner.root_status.send_replace(status);
     }
 
-    /// Stops routing and fails every pending ask.
+    /// Stops routing, fails every pending ask and leaves the network.
     pub(crate) fn stop(&self) {
-        self.inner.stopped.store(true, Ordering::Release);
+        if self.inner.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.inner.outbound.close();
         if let Some(router) = self.inner.router.lock().unwrap().take() {
             router.abort();
         }
@@ -159,7 +197,7 @@ impl Node {
         match frame {
             Frame::Reply { request, result } => {
                 if let Some(pending) = self.inner.pending.lock().unwrap().remove(&request) {
-                    let _ = pending.send(result);
+                    let _ = pending.reply.send(result);
                 }
             }
             Frame::Spawn {
@@ -198,6 +236,38 @@ impl Node {
         }
     }
 
+    /// A peer is gone: asks to it fail, and every local actor is told so it
+    /// can fail its own watches, children and subscribers on that node.
+    fn peer_down(&self, peer: NodeId) {
+        let lost: Vec<ReplySender> = {
+            let mut pending = self.inner.pending.lock().unwrap();
+            let ids: Vec<RequestId> = pending
+                .iter()
+                .filter(|(_, p)| p.target == peer)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter()
+                .filter_map(|id| pending.remove(id))
+                .map(|p| p.reply)
+                .collect()
+        };
+        for reply in lost {
+            let _ = reply.send(Err(AskError::NodeLost));
+        }
+
+        let actors: Vec<UnboundedSender<Frame>> = self
+            .inner
+            .actors
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for inbox in actors {
+            let _ = inbox.send(Frame::PeerDown { node: peer });
+        }
+    }
+
     fn spawn_failed(&self, me: ActorAddr, parent: Option<ActorAddr>, reason: ExitReason) {
         self.inner
             .tombstones
@@ -216,7 +286,7 @@ impl Node {
         }
     }
 
-    /// Handles a frame for an actor that does not exist (anymore).
+    /// Handles a frame for a local actor that does not exist (anymore).
     pub(crate) fn dead_letter(&self, frame: Frame) {
         match frame {
             Frame::Deliver {
@@ -255,15 +325,65 @@ impl Node {
             _ => {}
         }
     }
+
+    /// Handles a frame that could not be sent because node `to` is not
+    /// reachable: whoever was waiting on it learns that the node is lost.
+    fn undeliverable(&self, to: NodeId, frame: &Frame) {
+        match frame {
+            Frame::Deliver {
+                reply: Some(reply), ..
+            } => self.send(
+                reply.node,
+                &Frame::Reply {
+                    request: reply.request,
+                    result: Err(AskError::NodeLost),
+                },
+            ),
+            Frame::Subscribe {
+                to: actor,
+                subscription,
+            } if subscription.kind == SubscriptionKind::Exit => self.send(
+                subscription.subscriber.node,
+                &Frame::Exited {
+                    to: subscription.subscriber.actor,
+                    from: ActorAddr {
+                        node: to,
+                        actor: *actor,
+                    },
+                    subscription: subscription.id,
+                    reason: ExitReason::NodeLost,
+                },
+            ),
+            Frame::Spawn {
+                actor,
+                parent: Some(parent),
+                ..
+            } => self.send(
+                parent.node,
+                &Frame::ChildExited {
+                    to: parent.actor,
+                    child: ActorAddr {
+                        node: to,
+                        actor: *actor,
+                    },
+                },
+            ),
+            _ => {}
+        }
+    }
 }
 
-async fn route_incoming(node: Node, mut frames: UnboundedReceiver<Vec<u8>>) {
-    while let Some(bytes) = frames.recv().await {
-        match postcard::from_bytes::<Frame>(&bytes) {
-            Ok(frame) => node.route(frame),
-            Err(error) => {
-                eprintln!("distributed_actors: dropping a frame that could not be decoded: {error}")
-            }
+async fn route_incoming(node: Node, mut events: UnboundedReceiver<TransportEvent>) {
+    while let Some(event) = events.recv().await {
+        match event {
+            TransportEvent::Frame { frame, .. } => match postcard::from_bytes::<Frame>(&frame) {
+                Ok(frame) => node.route(frame),
+                Err(error) => eprintln!(
+                    "distributed_actors: dropping a frame that could not be decoded: {error}"
+                ),
+            },
+            TransportEvent::PeerUp(_) => {}
+            TransportEvent::PeerDown(peer) => node.peer_down(peer),
         }
     }
 }
