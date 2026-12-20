@@ -15,7 +15,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 - `crates/darin/src`:
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
-    `on_exit`, `spawn_task`, `emit`, `provide`, `inject`, `resource`, ...)
+    `on_exit`, `on_peer`, `spawn_task`, `emit`, `provide`, `inject`,
+    `resource`, ...)
   - `runtime.rs`: each actor's run loop and its shutdown order
   - `node.rs`: routes frames to actors, pending asks, lost peers
   - `frame.rs`: the wire protocol between nodes

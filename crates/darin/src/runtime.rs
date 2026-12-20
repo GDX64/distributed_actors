@@ -10,7 +10,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::actor::{Actor, ExitReason};
 use crate::codec;
-use crate::context::Ctx;
+use crate::context::{Ctx, PeerChange};
 use crate::error::Error;
 use crate::frame::{Frame, ReplyAddr};
 use crate::ids::{ActorAddr, NodeId};
@@ -184,11 +184,21 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
                     return Some(reason);
                 }
             }
-            None
+            dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Down(node)))
         }
+        Frame::PeerUp { node } => dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Up(node))),
         Frame::Stop { .. } => Some(ExitReason::Stopped),
         Frame::Start { .. } | Frame::Spawn { .. } | Frame::Reply { .. } => None,
     }
+}
+
+/// Runs `handle` for each message in turn, until one stops the actor.
+fn dispatch_all<A: Actor>(
+    ctx: &mut Ctx<A>,
+    state: &mut A::State,
+    msgs: Vec<A::Msg>,
+) -> Option<ExitReason> {
+    msgs.into_iter().find_map(|msg| dispatch(ctx, state, msg))
 }
 
 /// Runs `handle` for one message, then starts any children it spawned.

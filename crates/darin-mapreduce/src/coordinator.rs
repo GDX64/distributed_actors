@@ -37,6 +37,8 @@ pub enum CoordinatorMsg {
         event: WorkerEvent,
     },
     #[doc(hidden)]
+    Peer(PeerChange),
+    #[doc(hidden)]
     WorkerExited {
         worker: usize,
         reason: ExitReason,
@@ -52,8 +54,18 @@ pub struct Status {
 /// What the coordinator tells its subscribers.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum JobEvent {
-    WorkerLost { node: NodeId, reason: ExitReason },
-    Finished { job: u64, ok: bool },
+    WorkerLost {
+        node: NodeId,
+        reason: ExitReason,
+    },
+    /// A worker was spawned again on a node that came back.
+    WorkerUp {
+        node: NodeId,
+    },
+    Finished {
+        job: u64,
+        ok: bool,
+    },
 }
 
 pub struct CoordinatorState {
@@ -64,6 +76,7 @@ pub struct CoordinatorState {
 }
 
 struct Slot {
+    node: NodeId,
     worker: ActorRef<Worker>,
     alive: bool,
     busy: bool,
@@ -102,23 +115,20 @@ impl Actor for Coordinator {
         if args.partitions == 0 {
             return Err(Error::custom("a job needs at least one partition"));
         }
-        let mut workers = Vec::new();
-        for (index, node) in args.worker_nodes.into_iter().enumerate() {
-            let worker = cx.spawn_child_on::<Worker>(node, ());
-            cx.on_event(&worker, move |event| CoordinatorMsg::FromWorker {
-                worker: index,
-                event,
-            });
-            cx.on_exit(&worker, move |reason| CoordinatorMsg::WorkerExited {
-                worker: index,
-                reason,
-            });
-            workers.push(Slot {
-                worker,
+        // A worker node that is not up yet, or is lost later, gets a new
+        // worker when it comes up.
+        cx.on_peer(CoordinatorMsg::Peer);
+        let workers = args
+            .worker_nodes
+            .into_iter()
+            .enumerate()
+            .map(|(index, node)| Slot {
+                node,
+                worker: spawn_worker(cx, index, node),
                 alive: true,
                 busy: false,
-            });
-        }
+            })
+            .collect();
         Ok(CoordinatorState {
             workers,
             partitions: args.partitions,
@@ -159,11 +169,23 @@ impl Actor for Coordinator {
                     finish(state, ctx, Err(error));
                 }
             }
+            CoordinatorMsg::Peer(PeerChange::Up(node)) => {
+                for (index, slot) in state.workers.iter_mut().enumerate() {
+                    if slot.node == node && !slot.alive {
+                        slot.worker = spawn_worker(ctx, index, node);
+                        slot.alive = true;
+                        slot.busy = false;
+                        ctx.emit(JobEvent::WorkerUp { node });
+                    }
+                }
+            }
+            // Lost workers are reported one by one through `on_exit`.
+            CoordinatorMsg::Peer(PeerChange::Down(_)) => {}
             CoordinatorMsg::WorkerExited { worker, reason } => {
                 let slot = &mut state.workers[worker];
                 slot.alive = false;
                 slot.busy = false;
-                let node = slot.worker.addr().node;
+                let node = slot.node;
                 ctx.emit(JobEvent::WorkerLost { node, reason });
                 if let Some(job) = &mut state.job {
                     job.requeue_tasks_of(worker);
@@ -173,6 +195,20 @@ impl Actor for Coordinator {
         schedule(state, ctx);
         Ok(())
     }
+}
+
+/// Spawns the worker of slot `index` on `node` and listens to it.
+fn spawn_worker(ctx: &mut Ctx<Coordinator>, index: usize, node: NodeId) -> ActorRef<Worker> {
+    let worker = ctx.spawn_child_on::<Worker>(node, ());
+    ctx.on_event(&worker, move |event| CoordinatorMsg::FromWorker {
+        worker: index,
+        event,
+    });
+    ctx.on_exit(&worker, move |reason| CoordinatorMsg::WorkerExited {
+        worker: index,
+        reason,
+    });
+    worker
 }
 
 impl RunningJob {

@@ -95,6 +95,11 @@ pub(crate) enum Frame {
         request: RequestId,
         result: Result<Vec<u8>, Error>,
     },
+    /// Given by a node to its own actors when a peer becomes reachable, or
+    /// reachable again. Never sent between nodes.
+    PeerUp {
+        node: NodeId,
+    },
     /// Given by a node to its own actors when a peer is lost. Never sent
     /// between nodes.
     PeerDown {
@@ -114,7 +119,10 @@ impl Frame {
             | Frame::Exited { to, .. }
             | Frame::ChildExited { to, .. }
             | Frame::Stop { to } => Some(*to),
-            Frame::Spawn { .. } | Frame::Reply { .. } | Frame::PeerDown { .. } => None,
+            Frame::Spawn { .. }
+            | Frame::Reply { .. }
+            | Frame::PeerUp { .. }
+            | Frame::PeerDown { .. } => None,
         }
     }
 }

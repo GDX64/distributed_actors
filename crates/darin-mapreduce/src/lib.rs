@@ -20,8 +20,9 @@
 //!
 //! When a worker's node is lost, its running tasks go back to the queue, and
 //! so do the map tasks it finished whose output is still needed, as in the
-//! original MapReduce. The job fails only if a map or reduce returns an
-//! error, or if every worker is lost.
+//! original MapReduce. When the node comes back, or joins only after the
+//! coordinator started, it gets a new worker. The job fails only if a map
+//! or reduce returns an error, or if every worker is lost.
 //!
 //! ```ignore
 //! // On every worker node:

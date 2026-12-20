@@ -10,6 +10,8 @@
 //! - a map that returns an error fails the job, not the coordinator
 //! - several job types on one cluster, and a job no node is set up for
 //! - every worker lost, seen through the coordinator's events
+//! - a lost node that comes back, and worker nodes that start after the
+//!   coordinator, get a worker again
 
 mod common;
 
@@ -166,6 +168,55 @@ struct Cluster {
     workers: Vec<Option<NodeHandle>>,
 }
 
+fn worker_node(
+    net: &InMemoryNetwork,
+    recorder: &Recorder,
+    id: NodeId,
+    behavior: Behavior,
+) -> NodeHandle {
+    let job = WordCount {
+        node: name(id),
+        recorder: recorder.clone(),
+        behavior,
+    };
+    App::builder()
+        .node_id(id)
+        .transport(net.endpoint())
+        .mapreduce(Jobs::new().with(job).with(LetterCount))
+        .start()
+}
+
+async fn mount_driver(net: &InMemoryNetwork) -> AppHandle<Coordinator> {
+    App::builder()
+        .node_id(DRIVER)
+        .transport(net.endpoint())
+        .mount::<Coordinator>(CoordinatorArgs {
+            worker_nodes: WORKERS.to_vec(),
+            partitions: 3,
+        })
+        .await
+        .expect("coordinator should mount")
+}
+
+/// Waits for the first coordinator event that `wanted` accepts.
+async fn wait_for(
+    events: &mut Events<Coordinator>,
+    wanted: impl Fn(&JobEvent) -> bool,
+) -> JobEvent {
+    let wait = async {
+        loop {
+            match events.next().await {
+                Some(event) if wanted(&event) => return event,
+                Some(_) => {}
+                None => panic!("the coordinator stopped: {:?}", events.exit_reason()),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("timed out waiting for a coordinator event")
+}
+
 impl Cluster {
     /// Starts the worker nodes, each with the job `behavior` gives it, then
     /// mounts the coordinator on the driver node.
@@ -176,30 +227,9 @@ impl Cluster {
     ) -> Self {
         let workers = WORKERS
             .iter()
-            .map(|&id| {
-                let job = WordCount {
-                    node: name(id),
-                    recorder: recorder.clone(),
-                    behavior: behavior(id),
-                };
-                Some(
-                    App::builder()
-                        .node_id(id)
-                        .transport(net.endpoint())
-                        .mapreduce(Jobs::new().with(job).with(LetterCount))
-                        .start(),
-                )
-            })
+            .map(|&id| Some(worker_node(net, recorder, id, behavior(id))))
             .collect();
-        let app = App::builder()
-            .node_id(DRIVER)
-            .transport(net.endpoint())
-            .mount::<Coordinator>(CoordinatorArgs {
-                worker_nodes: WORKERS.to_vec(),
-                partitions: 3,
-            })
-            .await
-            .expect("coordinator should mount");
+        let app = mount_driver(net).await;
         Cluster { app, workers }
     }
 
@@ -411,6 +441,76 @@ async fn several_jobs_on_one_cluster() {
         "{error}"
     );
     assert_eq!(run(&cluster, &TEXT).await.unwrap(), expected(&TEXT));
+
+    cluster.shutdown().await;
+}
+
+test_on_both_runtimes!(lost_node_comes_back);
+
+async fn lost_node_comes_back() {
+    let net = InMemoryNetwork::new();
+    let recorder = Recorder::default();
+    let cluster = Cluster::start(&net, &recorder, |_| Behavior::Normal).await;
+    let mut events = cluster.coordinator().subscribe();
+
+    // Without node 3, jobs run on the other two.
+    net.disconnect(DRIVER, NodeId(3));
+    wait_for(&mut events, |e| {
+        matches!(
+            e,
+            JobEvent::WorkerLost {
+                node: NodeId(3),
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(run(&cluster, &TEXT).await.unwrap(), expected(&TEXT));
+    assert_eq!(recorder.starting_with("node-3 mapped"), 0);
+
+    // Once it is back, it gets a new worker and takes part again.
+    net.reconnect(DRIVER, NodeId(3));
+    wait_for(&mut events, |e| {
+        matches!(e, JobEvent::WorkerUp { node: NodeId(3) })
+    })
+    .await;
+    assert_eq!(cluster.status().await.live_workers, 3);
+    assert_eq!(run(&cluster, &TEXT).await.unwrap(), expected(&TEXT));
+    assert!(recorder.starting_with("node-3 mapped") > 0);
+
+    cluster.shutdown().await;
+}
+
+test_on_both_runtimes!(workers_start_after_the_coordinator);
+
+async fn workers_start_after_the_coordinator() {
+    let net = InMemoryNetwork::new();
+    let recorder = Recorder::default();
+
+    // No worker node is up yet: every worker is lost right away.
+    let app = mount_driver(&net).await;
+    let mut events = app.root().subscribe();
+
+    let workers = WORKERS
+        .iter()
+        .map(|&id| Some(worker_node(&net, &recorder, id, Behavior::Normal)))
+        .collect();
+    let mut joined = Vec::new();
+    while joined.len() < WORKERS.len() {
+        if let JobEvent::WorkerUp { node } =
+            wait_for(&mut events, |e| matches!(e, JobEvent::WorkerUp { .. })).await
+        {
+            joined.push(node);
+        }
+    }
+    joined.sort_by_key(|node| node.0);
+    assert_eq!(joined, WORKERS);
+
+    let cluster = Cluster { app, workers };
+    assert_eq!(run(&cluster, &TEXT).await.unwrap(), expected(&TEXT));
+    for id in WORKERS {
+        assert!(recorder.starting_with(&format!("{} mapped", name(id))) > 0);
+    }
 
     cluster.shutdown().await;
 }

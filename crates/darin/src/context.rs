@@ -2,8 +2,8 @@ use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::actor::{Actor, ExitReason};
@@ -19,6 +19,17 @@ pub type Setup<A> = Ctx<A>;
 
 type EventHandler<A> = Box<dyn Fn(&Node, &[u8]) -> Result<<A as Actor>::Msg, DecodeError> + Send>;
 pub(crate) type ExitHandler<A> = Box<dyn FnOnce(ExitReason) -> <A as Actor>::Msg + Send>;
+pub(crate) type PeerHandler<A> = Box<dyn Fn(PeerChange) -> <A as Actor>::Msg + Send>;
+
+/// A change in which nodes this node can reach, reported by `on_peer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PeerChange {
+    /// The node is reachable: it joined, or came back after being lost.
+    /// Actors on it from before it was lost are gone.
+    Up(NodeId),
+    /// The node is lost.
+    Down(NodeId),
+}
 
 /// An actor's context: its hooks, children, subscriptions and tasks.
 /// Everything registered here lives no longer than the actor.
@@ -29,6 +40,7 @@ pub struct Ctx<A: Actor> {
     pub(crate) tasks: JoinSet<A::Msg>,
     pub(crate) event_handlers: HashMap<SubscriptionId, EventHandler<A>>,
     pub(crate) exit_handlers: HashMap<SubscriptionId, ExitHandler<A>>,
+    pub(crate) peer_handlers: Vec<PeerHandler<A>>,
     /// Subscriptions this actor holds, by the actor they watch.
     pub(crate) watching: HashMap<ActorAddr, Vec<SubscriptionId>>,
     /// Actors subscribed to this actor's events.
@@ -61,6 +73,7 @@ impl<A: Actor> Ctx<A> {
             tasks: JoinSet::new(),
             event_handlers: HashMap::new(),
             exit_handlers: HashMap::new(),
+            peer_handlers: Vec::new(),
             watching: HashMap::new(),
             event_subscribers: Vec::new(),
             exit_subscribers: Vec::new(),
@@ -183,6 +196,19 @@ impl<A: Actor> Ctx<A> {
     ) {
         let id = self.subscribe(target.addr(), SubscriptionKind::Exit);
         self.exit_handlers.insert(id, Box::new(map));
+    }
+
+    /// Sends this actor a message when a peer node comes up or is lost. A
+    /// peer that comes up after `setup` starts is reported, even if it
+    /// came up before `setup` returned. On `Down`, the `on_exit` handlers of
+    /// actors on that node run first.
+    pub fn on_peer(&mut self, map: impl Fn(PeerChange) -> A::Msg + Send + 'static) {
+        self.peer_handlers.push(Box::new(map));
+    }
+
+    /// Turns a peer change into this actor's messages, one per `on_peer`.
+    pub(crate) fn peer_messages(&self, change: PeerChange) -> Vec<A::Msg> {
+        self.peer_handlers.iter().map(|map| map(change)).collect()
     }
 
     /// Runs a future as a task owned by this actor. Its output is turned

@@ -33,14 +33,14 @@ pub mod transport;
 pub use actor::{Actor, ExitReason};
 pub use actor_ref::{ActorRef, DEFAULT_ASK_TIMEOUT, ReplyTo};
 pub use app::{App, AppBuilder, AppHandle, NodeHandle};
-pub use context::{Ctx, Setup};
+pub use context::{Ctx, PeerChange, Setup};
 pub use error::Error;
 pub use events::Events;
 pub use ids::{ActorAddr, ActorId, NodeId};
 
 pub mod prelude {
     pub use crate::{
-        Actor, ActorRef, App, AppHandle, Ctx, Events, ExitReason, NodeHandle, NodeId, ReplyTo,
-        Setup,
+        Actor, ActorRef, App, AppHandle, Ctx, Events, ExitReason, NodeHandle, NodeId, PeerChange,
+        ReplyTo, Setup,
     };
 }

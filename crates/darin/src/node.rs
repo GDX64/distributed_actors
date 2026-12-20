@@ -289,6 +289,16 @@ impl Node {
             let _ = reply.send(Err(Error::NodeLost));
         }
 
+        self.tell_actors(|| Frame::PeerDown { node: peer });
+    }
+
+    /// A peer is reachable, for the first time or again in a new session.
+    fn peer_up(&self, peer: NodeId) {
+        self.tell_actors(|| Frame::PeerUp { node: peer });
+    }
+
+    /// Gives every local actor, and every local event subscription, a frame.
+    fn tell_actors(&self, frame: impl Fn() -> Frame) {
         let actors: Vec<UnboundedSender<Frame>> = self
             .inner
             .actors
@@ -298,7 +308,7 @@ impl Node {
             .cloned()
             .collect();
         for inbox in actors {
-            let _ = inbox.send(Frame::PeerDown { node: peer });
+            let _ = inbox.send(frame());
         }
     }
 
@@ -416,7 +426,7 @@ async fn route_incoming(node: Node, mut events: UnboundedReceiver<TransportEvent
                     eprintln!("darin: dropping a frame that could not be decoded: {error}")
                 }
             },
-            TransportEvent::PeerUp(_) => {}
+            TransportEvent::PeerUp(peer) => node.peer_up(peer),
             TransportEvent::PeerDown(peer) => node.peer_down(peer),
         }
     }
