@@ -1,6 +1,6 @@
 //! A node hosts actors and routes the frames it receives to them.
 
-use std::any::{Any, TypeId};
+use std::any::{Any, type_name};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,19 +11,32 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::actor::{Actor, ExitReason};
-use crate::actor_ref::AskError;
 use crate::codec;
-use crate::frame::{Frame, SubscriptionKind};
+use crate::error::Error;
+use crate::frame::{Frame, Provided, SubscriptionKind};
 use crate::ids::{ActorAddr, ActorId, NodeId, RequestId, new_incarnation};
 use crate::runtime::run_actor;
 use crate::transport::{Outbound, Transport, TransportEvent};
 
-/// Creates an actor of one registered type from its serialized args.
-pub(crate) type Factory = Arc<dyn Fn(&Node, ActorAddr, Vec<u8>, Option<ActorAddr>) + Send + Sync>;
+/// Creates an actor of one registered type.
+pub(crate) type Factory = Arc<dyn Fn(&Node, ActorAddr, Spawned) + Send + Sync>;
 
-pub(crate) type Resources = HashMap<TypeId, Box<dyn Any + Send + Sync>>;
+/// What a spawn request gives the new actor.
+pub(crate) struct Spawned {
+    pub args: Vec<u8>,
+    pub parent: Option<ActorAddr>,
+    pub provided: Provided,
+}
 
-type ReplySender = oneshot::Sender<Result<Vec<u8>, AskError>>;
+/// Node-local resources, by key.
+pub(crate) type Resources = HashMap<String, Resource>;
+
+pub(crate) struct Resource {
+    pub value: Box<dyn Any + Send + Sync>,
+    pub type_name: &'static str,
+}
+
+type ReplySender = oneshot::Sender<Result<Vec<u8>, Error>>;
 
 struct PendingAsk {
     /// The node the ask was sent to, so the ask fails if that node is lost.
@@ -32,12 +45,12 @@ struct PendingAsk {
 }
 
 pub(crate) fn factory_for<A: Actor>() -> Factory {
-    Arc::new(|node, me, args, parent| {
+    Arc::new(|node, me, spawned| {
         let (inbox, frames) = mpsc::unbounded_channel();
         // Registered before the actor runs, so frames sent right after the
         // spawn are queued for it.
         node.inner.actors.lock().unwrap().insert(me.actor, inbox);
-        tokio::spawn(run_actor::<A>(node.clone(), me, parent, args, frames));
+        tokio::spawn(run_actor::<A>(node.clone(), me, spawned, frames));
     })
 }
 
@@ -142,18 +155,24 @@ impl Node {
         }
     }
 
-    pub(crate) fn resource<T: Clone + 'static>(&self) -> Option<T> {
-        self.inner
-            .resources
-            .get(&TypeId::of::<T>())
-            .and_then(|r| r.downcast_ref::<T>())
-            .cloned()
+    pub(crate) fn resource<T: Clone + 'static>(&self, key: &str) -> Result<Option<T>, Error> {
+        let Some(resource) = self.inner.resources.get(key) else {
+            return Ok(None);
+        };
+        match resource.value.downcast_ref::<T>() {
+            Some(value) => Ok(Some(value.clone())),
+            None => Err(Error::TypeMismatch {
+                key: key.to_owned(),
+                provided: resource.type_name.to_owned(),
+                requested: type_name::<T>().to_owned(),
+            }),
+        }
     }
 
     pub(crate) fn register_request(
         &self,
         target: NodeId,
-    ) -> (RequestId, oneshot::Receiver<Result<Vec<u8>, AskError>>) {
+    ) -> (RequestId, oneshot::Receiver<Result<Vec<u8>, Error>>) {
         let request = RequestId(self.next_id());
         let (reply, response) = oneshot::channel();
         self.inner
@@ -205,13 +224,22 @@ impl Node {
                 type_name,
                 args,
                 parent,
+                provided,
             } => {
                 let me = ActorAddr {
                     node: self.id(),
                     actor,
                 };
                 match self.inner.registry.get(type_name.as_str()) {
-                    Some(factory) => factory(self, me, args, parent),
+                    Some(factory) => factory(
+                        self,
+                        me,
+                        Spawned {
+                            args,
+                            parent,
+                            provided,
+                        },
+                    ),
                     None => self.spawn_failed(
                         me,
                         parent,
@@ -252,7 +280,7 @@ impl Node {
                 .collect()
         };
         for reply in lost {
-            let _ = reply.send(Err(AskError::NodeLost));
+            let _ = reply.send(Err(Error::NodeLost));
         }
 
         let actors: Vec<UnboundedSender<Frame>> = self
@@ -295,7 +323,7 @@ impl Node {
                 reply.node,
                 &Frame::Reply {
                     request: reply.request,
-                    result: Err(AskError::ActorNotFound),
+                    result: Err(Error::ActorNotFound),
                 },
             ),
             Frame::Subscribe { to, subscription }
@@ -336,7 +364,7 @@ impl Node {
                 reply.node,
                 &Frame::Reply {
                     request: reply.request,
-                    result: Err(AskError::NodeLost),
+                    result: Err(Error::NodeLost),
                 },
             ),
             Frame::Subscribe {
@@ -378,9 +406,9 @@ async fn route_incoming(node: Node, mut events: UnboundedReceiver<TransportEvent
         match event {
             TransportEvent::Frame { frame, .. } => match postcard::from_bytes::<Frame>(&frame) {
                 Ok(frame) => node.route(frame),
-                Err(error) => eprintln!(
-                    "distributed_actors: dropping a frame that could not be decoded: {error}"
-                ),
+                Err(error) => {
+                    eprintln!("darin: dropping a frame that could not be decoded: {error}")
+                }
             },
             TransportEvent::PeerUp(_) => {}
             TransportEvent::PeerDown(peer) => node.peer_down(peer),

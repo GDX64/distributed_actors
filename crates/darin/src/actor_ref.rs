@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::actor::Actor;
 use crate::codec;
+use crate::error::Error;
 use crate::frame::{Frame, ReplyAddr};
 use crate::ids::ActorAddr;
 use crate::node::Node;
@@ -63,7 +64,7 @@ impl<A: Actor> ActorRef<A> {
     /// Sends a message carrying a `ReplyTo` and waits for the reply, for at
     /// most [`DEFAULT_ASK_TIMEOUT`]. Pass the message variant directly:
     /// `actor.ask(Msg::Get).await`.
-    pub async fn ask<R, F>(&self, make: F) -> Result<R, AskError>
+    pub async fn ask<R, F>(&self, make: F) -> Result<R, Error>
     where
         R: DeserializeOwned,
         F: FnOnce(ReplyTo<R>) -> A::Msg,
@@ -71,13 +72,13 @@ impl<A: Actor> ActorRef<A> {
         self.ask_with_timeout(make, DEFAULT_ASK_TIMEOUT).await
     }
 
-    pub async fn ask_with_timeout<R, F>(&self, make: F, timeout: Duration) -> Result<R, AskError>
+    pub async fn ask_with_timeout<R, F>(&self, make: F, timeout: Duration) -> Result<R, Error>
     where
         R: DeserializeOwned,
         F: FnOnce(ReplyTo<R>) -> A::Msg,
     {
         if self.node.is_stopped() {
-            return Err(AskError::NodeStopped);
+            return Err(Error::NodeStopped);
         }
         let (request, response) = self.node.register_request(self.addr.node);
         let reply_addr = ReplyAddr {
@@ -97,13 +98,13 @@ impl<A: Actor> ActorRef<A> {
 
         match tokio::time::timeout(timeout, response).await {
             Ok(Ok(Ok(bytes))) => {
-                codec::decode(&self.node, &bytes).map_err(|e| AskError::Decode(e.to_string()))
+                codec::decode(&self.node, &bytes).map_err(|e| Error::Decode(e.to_string()))
             }
             Ok(Ok(Err(error))) => Err(error),
-            Ok(Err(_)) => Err(AskError::NodeStopped),
+            Ok(Err(_)) => Err(Error::NodeStopped),
             Err(_) => {
                 self.node.forget_request(request);
-                Err(AskError::Timeout)
+                Err(Error::Timeout)
             }
         }
     }
@@ -139,7 +140,7 @@ impl<'de, A> Deserialize<'de> for ActorRef<A> {
 
 /// Where to send the answer to an `ask`. Put it in a message variant and
 /// call `send` once. Dropping it without replying fails the ask with
-/// [`AskError::NoReply`].
+/// [`Error::NoReply`].
 pub struct ReplyTo<T> {
     to: ReplyAddr,
     node: Node,
@@ -159,7 +160,7 @@ impl<T> ReplyTo<T> {
         }
     }
 
-    fn respond(&self, result: Result<Vec<u8>, AskError>) {
+    fn respond(&self, result: Result<Vec<u8>, Error>) {
         self.node.send(
             self.to.node,
             &Frame::Reply {
@@ -181,7 +182,7 @@ impl<T: Serialize> ReplyTo<T> {
 impl<T> Drop for ReplyTo<T> {
     fn drop(&mut self) {
         if self.armed.swap(false, Ordering::AcqRel) {
-            self.respond(Err(AskError::NoReply));
+            self.respond(Err(Error::NoReply));
         }
     }
 }
@@ -208,38 +209,3 @@ impl<'de, T> Deserialize<'de> for ReplyTo<T> {
         Ok(Self::new(node, to))
     }
 }
-
-/// Why an `ask` failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AskError {
-    /// No reply arrived in time.
-    Timeout,
-    /// The actor dropped the `ReplyTo` without replying.
-    NoReply,
-    /// The actor does not exist.
-    ActorNotFound,
-    /// The actor was stopping and did not handle the message.
-    ActorStopped,
-    /// The local node has stopped.
-    NodeStopped,
-    /// The node hosting the actor became unreachable.
-    NodeLost,
-    /// The message or the reply could not be decoded.
-    Decode(String),
-}
-
-impl fmt::Display for AskError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AskError::Timeout => write!(f, "no reply before the timeout"),
-            AskError::NoReply => write!(f, "the actor dropped the request without replying"),
-            AskError::ActorNotFound => write!(f, "the actor does not exist"),
-            AskError::ActorStopped => write!(f, "the actor was stopping"),
-            AskError::NodeStopped => write!(f, "the node has stopped"),
-            AskError::NodeLost => write!(f, "the actor's node is unreachable"),
-            AskError::Decode(e) => write!(f, "could not decode: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for AskError {}

@@ -1,10 +1,12 @@
 //! The wire protocol between nodes. Every interaction between actors is one
 //! of these frames, serialized and sent through the transport.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::actor::ExitReason;
-use crate::actor_ref::AskError;
+use crate::error::Error;
 use crate::ids::{ActorAddr, ActorId, NodeId, RequestId, SubscriptionId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +20,16 @@ pub(crate) struct Subscription {
     pub id: SubscriptionId,
     pub subscriber: ActorAddr,
     pub kind: SubscriptionKind,
+}
+
+/// Values an actor's ancestors provided, by key. Copied into every spawn.
+pub(crate) type Provided = BTreeMap<String, ProvidedValue>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ProvidedValue {
+    /// Rust type name of the value, to report reads with the wrong type.
+    pub type_name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Where a reply to an `ask` must be sent.
@@ -35,6 +47,8 @@ pub(crate) enum Frame {
         type_name: String,
         args: Vec<u8>,
         parent: Option<ActorAddr>,
+        /// What the actor can `inject`.
+        provided: Provided,
     },
     /// Sent by the parent once the call that spawned the actor has returned,
     /// so subscriptions registered in that call are in place before `setup`.
@@ -79,7 +93,7 @@ pub(crate) enum Frame {
     },
     Reply {
         request: RequestId,
-        result: Result<Vec<u8>, AskError>,
+        result: Result<Vec<u8>, Error>,
     },
     /// Given by a node to its own actors when a peer is lost. Never sent
     /// between nodes.

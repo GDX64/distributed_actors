@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::context::{Ctx, Setup};
+use crate::error::Error;
 
 /// An actor type. Implement it on a marker type that is never created:
 /// the runtime owns the actor's `State` and passes it to `handle`.
@@ -21,12 +22,17 @@ pub trait Actor: Sized + 'static {
     type State: Send + 'static;
 
     /// Runs once before any message is handled. Registers hooks on `cx` and
-    /// returns the initial state.
-    fn setup(cx: &mut Setup<Self>, args: Self::Args) -> impl Future<Output = Self::State> + Send;
+    /// returns the initial state. An error stops the actor with
+    /// [`ExitReason::Failed`] before it handles anything.
+    fn setup(
+        cx: &mut Setup<Self>,
+        args: Self::Args,
+    ) -> impl Future<Output = Result<Self::State, Error>> + Send;
 
     /// Handles one message. The only place where state changes. Async work
-    /// goes in `ctx.spawn_task`, whose result comes back as a message.
-    fn handle(state: &mut Self::State, msg: Self::Msg, ctx: &mut Ctx<Self>);
+    /// goes in `ctx.spawn_task`, whose result comes back as a message. An
+    /// error stops the actor with [`ExitReason::Failed`].
+    fn handle(state: &mut Self::State, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error>;
 
     /// Called during shutdown, after the cleanup hooks.
     fn stopped(_state: &mut Self::State) {}
@@ -37,7 +43,9 @@ pub trait Actor: Sized + 'static {
 pub enum ExitReason {
     /// Stopped on request, or because its parent stopped.
     Stopped,
-    /// `setup` or `handle` panicked.
+    /// `setup` or `handle` returned an error.
+    Failed(Error),
+    /// `setup`, `handle` or a task panicked.
     Panicked(String),
     /// The actor could not be created, for example because its type is not
     /// registered on the node or its args could not be decoded.

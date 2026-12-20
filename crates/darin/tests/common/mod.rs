@@ -5,6 +5,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use darin::{Actor, Ctx, Error};
+
 /// Runs an async scenario `fn $name()` as two tests:
 /// - `$name::paused_time`: single-threaded, with tokio's clock paused, so
 ///   sleeps and timeouts take no real time and the run is deterministic;
@@ -44,6 +46,12 @@ impl Recorder {
     pub fn contains(&self, entry: &str) -> bool {
         self.position(entry).is_some()
     }
+}
+
+/// A hook: the recorder every test node provides as a resource.
+pub fn use_recorder<A: Actor>(cx: &Ctx<A>) -> Result<Recorder, Error> {
+    cx.resource::<Recorder>("recorder")?
+        .ok_or_else(|| Error::missing("recorder"))
 }
 
 /// Retries `check` until it returns true, failing after two seconds of

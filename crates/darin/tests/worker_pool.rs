@@ -16,8 +16,9 @@ mod common;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use common::{Recorder, eventually, test_on_both_runtimes};
-use distributed_actors::prelude::*;
+use common::{Recorder, eventually, test_on_both_runtimes, use_recorder};
+use darin::Error;
+use darin::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Logs a line to the recorder when dropped, to check that tasks are cancelled.
@@ -65,20 +66,18 @@ impl Actor for Worker {
     type Event = WorkerEvent;
     type State = WorkerState;
 
-    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> WorkerState {
-        let recorder = cx
-            .inject::<Recorder>()
-            .expect("Recorder should be provided");
+    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<WorkerState, Error> {
+        let recorder = use_recorder(cx)?;
         let id = args.id;
 
         recorder.log(format!("worker {id} started"));
         let on_stop = recorder.clone();
         cx.on_cleanup(move || on_stop.log(format!("worker {id} cleanup")));
 
-        WorkerState { id, recorder }
+        Ok(WorkerState { id, recorder })
     }
 
-    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) {
+    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Square(n) => {
                 ctx.spawn_task(
@@ -106,6 +105,7 @@ impl Actor for Worker {
             }
             WorkerMsg::Computed(value) => ctx.emit(WorkerEvent::Done(value)),
         }
+        Ok(())
     }
 }
 
@@ -142,19 +142,17 @@ impl Actor for Pool {
     type Event = ();
     type State = PoolState;
 
-    async fn setup(cx: &mut Setup<Self>, _args: PoolArgs) -> PoolState {
-        let recorder = cx
-            .inject::<Recorder>()
-            .expect("Recorder should be provided");
+    async fn setup(cx: &mut Setup<Self>, _args: PoolArgs) -> Result<PoolState, Error> {
+        let recorder = use_recorder(cx)?;
         cx.on_cleanup(move || recorder.log("pool cleanup"));
 
-        PoolState {
+        Ok(PoolState {
             workers: HashMap::new(),
             results: Vec::new(),
-        }
+        })
     }
 
-    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) {
+    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             PoolMsg::AddWorker(id) => {
                 let worker = ctx.spawn_child::<Worker>(WorkerArgs { id });
@@ -184,6 +182,7 @@ impl Actor for Pool {
             PoolMsg::Results(reply) => reply.send(state.results.clone()),
             PoolMsg::WorkerCount(reply) => reply.send(state.workers.len()),
         }
+        Ok(())
     }
 }
 
@@ -198,7 +197,7 @@ async fn worker_pool_lifecycle() {
 
     let app = App::builder()
         .register::<Worker>()
-        .provide(recorder.clone())
+        .provide_resource("recorder", recorder.clone())
         .mount::<Pool>(PoolArgs)
         .await
         .expect("root actor should mount");

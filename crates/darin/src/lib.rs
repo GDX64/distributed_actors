@@ -1,8 +1,15 @@
-//! Actors with a component-style lifecycle and hooks.
+//! Darin: distributed actors with a component-style lifecycle and hooks.
 //!
 //! An actor is declared with the [`Actor`] trait. `setup` runs once and
 //! registers hooks (children, subscriptions, tasks, cleanup) on the context;
 //! `handle` is the only place where state changes, one message at a time.
+//! Both return `Result<_, darin::Error>`; an error stops the actor.
+//!
+//! Actors share values in two ways, both by string key:
+//! - resources, given to a node with `provide_resource` and read with
+//!   `resource`: anything, but only on that node;
+//! - provided values, given by an actor with `provide` and read with
+//!   `inject` by its descendants on any node: must be serializable.
 //!
 //! Everything addressed to an [`ActorRef`] is serialized and goes through a
 //! transport, even on a single node, so local and remote actors follow the
@@ -15,6 +22,7 @@ mod actor_ref;
 mod app;
 mod codec;
 mod context;
+mod error;
 mod frame;
 mod ids;
 mod node;
@@ -22,14 +30,14 @@ mod runtime;
 pub mod transport;
 
 pub use actor::{Actor, ExitReason};
-pub use actor_ref::{ActorRef, AskError, DEFAULT_ASK_TIMEOUT, ReplyTo};
-pub use app::{App, AppBuilder, AppHandle, MountError, NodeHandle};
+pub use actor_ref::{ActorRef, DEFAULT_ASK_TIMEOUT, ReplyTo};
+pub use app::{App, AppBuilder, AppHandle, NodeHandle};
 pub use context::{Ctx, Setup};
+pub use error::Error;
 pub use ids::{ActorAddr, ActorId, NodeId};
 
 pub mod prelude {
     pub use crate::{
-        Actor, ActorRef, App, AppHandle, AskError, Ctx, ExitReason, NodeHandle, NodeId, ReplyTo,
-        Setup,
+        Actor, ActorRef, App, AppHandle, Ctx, ExitReason, NodeHandle, NodeId, ReplyTo, Setup,
     };
 }

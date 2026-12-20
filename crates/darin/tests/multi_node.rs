@@ -14,9 +14,10 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{Recorder, eventually, test_on_both_runtimes};
-use distributed_actors::prelude::*;
-use distributed_actors::transport::InMemoryNetwork;
+use common::{Recorder, eventually, test_on_both_runtimes, use_recorder};
+use darin::Error;
+use darin::prelude::*;
+use darin::transport::InMemoryNetwork;
 use serde::{Deserialize, Serialize};
 
 const NODE_A: NodeId = NodeId(1);
@@ -64,28 +65,27 @@ impl Actor for Worker {
     type Event = WorkerEvent;
     type State = WorkerState;
 
-    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> WorkerState {
-        let recorder = cx
-            .inject::<Recorder>()
-            .expect("Recorder should be provided");
+    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<WorkerState, Error> {
+        let recorder = use_recorder(cx)?;
         let node_name = cx
-            .inject::<NodeName>()
-            .expect("NodeName should be provided")
+            .resource::<NodeName>("node_name")?
+            .ok_or_else(|| Error::missing("node_name"))?
             .0;
         let id = args.id;
 
         recorder.log(format!("worker {id} started on {node_name}"));
         cx.on_cleanup(move || recorder.log(format!("worker {id} cleanup")));
 
-        WorkerState { node_name }
+        Ok(WorkerState { node_name })
     }
 
-    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) {
+    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Square(n) => ctx.spawn_task(async move { n * n }, WorkerMsg::Computed),
             WorkerMsg::Computed(value) => ctx.emit(WorkerEvent::Done(value)),
             WorkerMsg::WhereAmI(reply) => reply.send(state.node_name.to_owned()),
         }
+        Ok(())
     }
 }
 
@@ -125,21 +125,19 @@ impl Actor for Pool {
     type Event = ();
     type State = PoolState;
 
-    async fn setup(cx: &mut Setup<Self>, args: PoolArgs) -> PoolState {
-        let recorder = cx
-            .inject::<Recorder>()
-            .expect("Recorder should be provided");
+    async fn setup(cx: &mut Setup<Self>, args: PoolArgs) -> Result<PoolState, Error> {
+        let recorder = use_recorder(cx)?;
         cx.on_cleanup(move || recorder.log("pool cleanup"));
 
-        PoolState {
+        Ok(PoolState {
             worker_node: args.worker_node,
             workers: HashMap::new(),
             results: Vec::new(),
             exits: Vec::new(),
-        }
+        })
     }
 
-    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) {
+    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             PoolMsg::AddWorker(id) => {
                 let worker = ctx.spawn_child_on::<Worker>(state.worker_node, WorkerArgs { id });
@@ -161,6 +159,7 @@ impl Actor for Pool {
             PoolMsg::Worker(id, reply) => reply.send(state.workers.get(&id).cloned()),
             PoolMsg::Exits(reply) => reply.send(state.exits.clone()),
         }
+        Ok(())
     }
 }
 
@@ -174,15 +173,15 @@ async fn two_nodes(net: &InMemoryNetwork, recorder: &Recorder) -> (AppHandle<Poo
         .node_id(NODE_B)
         .transport(net.endpoint())
         .register::<Worker>()
-        .provide(recorder.clone())
-        .provide(NodeName("node-b"))
+        .provide_resource("recorder", recorder.clone())
+        .provide_resource("node_name", NodeName("node-b"))
         .start();
 
     let node_a = App::builder()
         .node_id(NODE_A)
         .transport(net.endpoint())
-        .provide(recorder.clone())
-        .provide(NodeName("node-a"))
+        .provide_resource("recorder", recorder.clone())
+        .provide_resource("node_name", NodeName("node-a"))
         .mount::<Pool>(PoolArgs {
             worker_node: NODE_B,
         })
@@ -286,10 +285,7 @@ async fn losing_a_node() {
     );
 
     // Asking an actor on a node that cannot be reached fails right away.
-    assert_eq!(
-        worker.ask(WorkerMsg::WhereAmI).await,
-        Err(AskError::NodeLost)
-    );
+    assert_eq!(worker.ask(WorkerMsg::WhereAmI).await, Err(Error::NodeLost));
 
     // Node B: workers whose parent is unreachable stop and clean up.
     eventually("orphaned workers cleaned up", || async {

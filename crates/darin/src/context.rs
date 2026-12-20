@@ -1,12 +1,16 @@
+use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::task::JoinSet;
 
 use crate::actor::{Actor, ExitReason};
 use crate::actor_ref::ActorRef;
 use crate::codec::{self, DecodeError};
-use crate::frame::{Frame, Subscription, SubscriptionKind};
+use crate::error::Error;
+use crate::frame::{Frame, Provided, ProvidedValue, Subscription, SubscriptionKind};
 use crate::ids::{ActorAddr, NodeId, SubscriptionId};
 use crate::node::Node;
 
@@ -37,10 +41,19 @@ pub struct Ctx<A: Actor> {
     unstarted: Vec<ActorAddr>,
     pub(crate) cleanups: Vec<Box<dyn FnOnce() + Send>>,
     pub(crate) stop_requested: bool,
+    /// What the ancestors provided. Read by `inject`.
+    inherited: Provided,
+    /// What this actor provides to its descendants, on top of `inherited`.
+    provided: Provided,
 }
 
 impl<A: Actor> Ctx<A> {
-    pub(crate) fn new(node: Node, me: ActorAddr, parent: Option<ActorAddr>) -> Self {
+    pub(crate) fn new(
+        node: Node,
+        me: ActorAddr,
+        parent: Option<ActorAddr>,
+        inherited: Provided,
+    ) -> Self {
         Self {
             node,
             me,
@@ -55,6 +68,8 @@ impl<A: Actor> Ctx<A> {
             unstarted: Vec::new(),
             cleanups: Vec::new(),
             stop_requested: false,
+            inherited,
+            provided: Provided::new(),
         }
     }
 
@@ -63,9 +78,50 @@ impl<A: Actor> Ctx<A> {
         ActorRef::new(self.node.clone(), self.me)
     }
 
-    /// A resource given to the app with `provide`.
-    pub fn inject<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
-        self.node.resource::<T>()
+    /// A resource of the node this actor runs on, given to the app with
+    /// `provide_resource`. `Ok(None)` if nothing was provided under `key`;
+    /// an error if it was provided with another type.
+    pub fn resource<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, Error> {
+        self.node.resource::<T>(key)
+    }
+
+    /// Provides a value to this actor's descendants, on any node, read with
+    /// `inject`. Children get a copy when they are spawned, so only children
+    /// spawned after this call see it. A descendant can provide another
+    /// value under the same key for its own subtree.
+    ///
+    /// To share something that changes, provide an `ActorRef` to an actor
+    /// that holds it.
+    pub fn provide<T: Serialize>(&mut self, key: impl Into<String>, value: T) {
+        self.provided.insert(
+            key.into(),
+            ProvidedValue {
+                type_name: type_name::<T>().to_owned(),
+                bytes: codec::encode(&value),
+            },
+        );
+    }
+
+    /// A value provided by the closest ancestor that provided `key`.
+    /// `Ok(None)` if none did; an error if it was provided with another type
+    /// or cannot be decoded. An actor does not see its own `provide`s.
+    pub fn inject<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
+        let Some(value) = self.inherited.get(key) else {
+            return Ok(None);
+        };
+        if value.type_name != type_name::<T>() {
+            return Err(Error::TypeMismatch {
+                key: key.to_owned(),
+                provided: value.type_name.clone(),
+                requested: type_name::<T>().to_owned(),
+            });
+        }
+        codec::decode(&self.node, &value.bytes)
+            .map(Some)
+            .map_err(|e| Error::Decode(format!("`{key}`: {e}")))
     }
 
     /// Runs when the actor stops, after its tasks are dropped and its
@@ -98,6 +154,7 @@ impl<A: Actor> Ctx<A> {
                 type_name: C::NAME.to_owned(),
                 args: codec::encode(&args),
                 parent: Some(self.me),
+                provided: self.provided_to_children(),
             },
         );
         self.children.insert(child);
@@ -176,6 +233,14 @@ impl<A: Actor> Ctx<A> {
             },
         );
         id
+    }
+
+    /// What children inherit: the ancestors' values, overridden by this
+    /// actor's own.
+    fn provided_to_children(&self) -> Provided {
+        let mut provided = self.inherited.clone();
+        provided.extend(self.provided.iter().map(|(k, v)| (k.clone(), v.clone())));
+        provided
     }
 
     pub(crate) fn add_subscriber(&mut self, subscription: Subscription) {

@@ -9,12 +9,12 @@ use futures_util::FutureExt;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::actor::{Actor, ExitReason};
-use crate::actor_ref::AskError;
 use crate::codec;
 use crate::context::Ctx;
+use crate::error::Error;
 use crate::frame::{Frame, ReplyAddr};
 use crate::ids::{ActorAddr, NodeId};
-use crate::node::{Node, RootStatus};
+use crate::node::{Node, RootStatus, Spawned};
 
 /// How long an actor waits for its children to stop during shutdown.
 const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -22,11 +22,15 @@ const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) async fn run_actor<A: Actor>(
     node: Node,
     me: ActorAddr,
-    parent: Option<ActorAddr>,
-    args: Vec<u8>,
+    spawned: Spawned,
     mut inbox: UnboundedReceiver<Frame>,
 ) {
-    let mut ctx = Ctx::<A>::new(node, me, parent);
+    let Spawned {
+        args,
+        parent,
+        provided,
+    } = spawned;
+    let mut ctx = Ctx::<A>::new(node, me, parent, provided);
     let mut state = None;
 
     let reason = match wait_for_start(&mut ctx, &mut inbox).await {
@@ -77,8 +81,10 @@ async fn run<A: Actor>(
         Ok(args) => args,
         Err(error) => return ExitReason::SpawnFailed(format!("could not decode args: {error}")),
     };
+    // Children spawned by a failed setup are never started; shutdown stops them.
     match AssertUnwindSafe(A::setup(ctx, args)).catch_unwind().await {
-        Ok(initial) => *state = Some(initial),
+        Ok(Ok(initial)) => *state = Some(initial),
+        Ok(Err(error)) => return ExitReason::Failed(error),
         Err(panic) => return ExitReason::Panicked(panic_message(panic)),
     }
     ctx.start_children();
@@ -124,12 +130,9 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
         {
             Ok(msg) => dispatch(ctx, state, msg),
             Err(error) => {
-                eprintln!(
-                    "distributed_actors: `{}` could not decode a message: {error}",
-                    A::NAME
-                );
+                eprintln!("darin: `{}` could not decode a message: {error}", A::NAME);
                 if let Some(reply) = reply {
-                    reply_error(&ctx.node, reply, AskError::Decode(error.to_string()));
+                    reply_error(&ctx.node, reply, Error::Decode(error.to_string()));
                 }
                 None
             }
@@ -143,10 +146,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             match msg {
                 Ok(msg) => dispatch(ctx, state, msg),
                 Err(error) => {
-                    eprintln!(
-                        "distributed_actors: `{}` could not decode an event: {error}",
-                        A::NAME
-                    );
+                    eprintln!("darin: `{}` could not decode an event: {error}", A::NAME);
                     None
                 }
             }
@@ -197,8 +197,9 @@ fn dispatch<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, msg: A::Msg) -> Op
     ctx.start_children();
     match result {
         Err(panic) => Some(ExitReason::Panicked(panic_message(panic))),
-        Ok(()) if ctx.stop_requested => Some(ExitReason::Stopped),
-        Ok(()) => None,
+        Ok(Err(error)) => Some(ExitReason::Failed(error)),
+        Ok(Ok(())) if ctx.stop_requested => Some(ExitReason::Stopped),
+        Ok(Ok(())) => None,
     }
 }
 
@@ -231,7 +232,7 @@ async fn shut_down<A: Actor>(
     while let Some(cleanup) = ctx.cleanups.pop() {
         if let Err(panic) = catch_unwind(AssertUnwindSafe(cleanup)) {
             eprintln!(
-                "distributed_actors: a cleanup hook of `{}` panicked: {}",
+                "darin: a cleanup hook of `{}` panicked: {}",
                 A::NAME,
                 panic_message(panic)
             );
@@ -241,7 +242,7 @@ async fn shut_down<A: Actor>(
         && let Err(panic) = catch_unwind(AssertUnwindSafe(|| A::stopped(state)))
     {
         eprintln!(
-            "distributed_actors: `{}::stopped` panicked: {}",
+            "darin: `{}::stopped` panicked: {}",
             A::NAME,
             panic_message(panic)
         );
@@ -285,7 +286,7 @@ fn reject_while_stopping<A: Actor>(ctx: &mut Ctx<A>, frame: Frame) {
     match frame {
         Frame::Deliver {
             reply: Some(reply), ..
-        } => reply_error(&ctx.node, reply, AskError::ActorStopped),
+        } => reply_error(&ctx.node, reply, Error::ActorStopped),
         Frame::Subscribe { subscription, .. } => ctx.add_subscriber(subscription),
         Frame::Unsubscribe { subscriber, .. } => ctx.remove_subscriber(subscriber),
         Frame::PeerDown { node } => {
@@ -295,7 +296,7 @@ fn reject_while_stopping<A: Actor>(ctx: &mut Ctx<A>, frame: Frame) {
     }
 }
 
-fn reply_error(node: &Node, reply: ReplyAddr, error: AskError) {
+fn reply_error(node: &Node, reply: ReplyAddr, error: Error) {
     node.send(
         reply.node,
         &Frame::Reply {

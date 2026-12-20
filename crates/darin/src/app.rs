@@ -1,13 +1,13 @@
-use std::any::TypeId;
+use std::any::type_name;
 use std::collections::HashMap;
-use std::fmt;
 
 use crate::actor::{Actor, ExitReason};
 use crate::actor_ref::ActorRef;
 use crate::codec;
-use crate::frame::Frame;
+use crate::error::Error;
+use crate::frame::{Frame, Provided};
 use crate::ids::NodeId;
-use crate::node::{Factory, Node, Resources, RootStatus, factory_for};
+use crate::node::{Factory, Node, Resource, Resources, RootStatus, factory_for};
 use crate::transport::{NoNetwork, Transport};
 
 /// Entry point: configure a node, then mount the root actor, or start the
@@ -58,16 +58,28 @@ impl AppBuilder {
         self
     }
 
-    /// Makes a node-local resource available to every actor through
-    /// `inject::<T>()`.
-    pub fn provide<T: Clone + Send + Sync + 'static>(mut self, resource: T) -> Self {
-        self.resources.insert(TypeId::of::<T>(), Box::new(resource));
+    /// Makes a node-local resource available to every actor on this node,
+    /// read with `resource::<T>(key)`. Resources never leave the node, so
+    /// they can be anything: connection pools, clients, config.
+    pub fn provide_resource<T: Clone + Send + Sync + 'static>(
+        mut self,
+        key: impl Into<String>,
+        resource: T,
+    ) -> Self {
+        self.resources.insert(
+            key.into(),
+            Resource {
+                value: Box::new(resource),
+                type_name: type_name::<T>(),
+            },
+        );
         self
     }
 
     /// Starts the node and the root actor, and waits until the root's
-    /// `setup` has finished.
-    pub async fn mount<A: Actor>(self, args: A::Args) -> Result<AppHandle<A>, MountError> {
+    /// `setup` has finished. Fails with [`Error::RootFailed`] if the root
+    /// stops before that.
+    pub async fn mount<A: Actor>(self, args: A::Args) -> Result<AppHandle<A>, Error> {
         let node = self.register::<A>().into_node();
 
         let root = node.new_actor_addr(node.id());
@@ -78,6 +90,7 @@ impl AppBuilder {
                 type_name: A::NAME.to_owned(),
                 args: codec::encode(&args),
                 parent: None,
+                provided: Provided::new(),
             },
         );
         node.send(root.node, &Frame::Start { to: root.actor });
@@ -94,11 +107,11 @@ impl AppBuilder {
             }),
             Ok(RootStatus::Exited(reason)) => {
                 node.stop();
-                Err(MountError(reason))
+                Err(Error::RootFailed(Box::new(reason)))
             }
             _ => {
                 node.stop();
-                Err(MountError(ExitReason::Stopped))
+                Err(Error::RootFailed(Box::new(ExitReason::Stopped)))
             }
         }
     }
@@ -165,15 +178,3 @@ impl<A: Actor> AppHandle<A> {
         self.join().await
     }
 }
-
-/// The root actor stopped before its `setup` finished.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MountError(pub ExitReason);
-
-impl fmt::Display for MountError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the root actor failed to start: {:?}", self.0)
-    }
-}
-
-impl std::error::Error for MountError {}
