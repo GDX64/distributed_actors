@@ -50,6 +50,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "darin-mapreduce"
+version = "0.1.0"
+dependencies = [
+ "darin",
+ "postcard",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -6,8 +6,12 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 
 ## Layout
 
-- `crates/darin`: the only crate for now. The workspace uses `crates/*`, so
-  new crates go there.
+- `crates/darin`: the library. The workspace uses `crates/*`, so new crates
+  go there.
+- `crates/darin-mapreduce`: MapReduce built on darin, to use the library as
+  a user would. `Job` trait and `Jobs` registry; non-generic `Coordinator`
+  and `Worker` actors that move encoded data and look jobs up by name;
+  tests in `tests/word_count.rs`, a runnable `examples/word_count.rs`.
 - `crates/darin/src`:
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
