@@ -2,66 +2,78 @@
 
 use std::collections::BTreeMap;
 
-use darin::{Actor, ActorRef, ReplyTo};
+use darin::Error;
+use darin::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::book::{BookActor, BookArgs};
 
 #[derive(Serialize, Deserialize)]
 pub struct ExchangeArgs {
+    /// Symbols whose books open at the start. Others open when first asked for.
     pub symbols: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum ExchangeMsg {
+    /// The book of `symbol`, opened if it is not yet.
     Book {
         symbol: String,
         reply: ReplyTo<ActorRef<BookActor>>,
     },
 }
 
-pub struct ExchangeActor {
-    pub symbols: Vec<String>,
-}
+/// Owns one [`BookActor`] per symbol. Clients look a book up once, then talk
+/// to it directly. The node must have `BookActor` registered.
+pub struct ExchangeActor;
 
 pub struct ExchangeState {
-    map: BTreeMap<String, ActorRef<BookActor>>,
+    books: BTreeMap<String, ActorRef<BookActor>>,
 }
 
 impl Actor for ExchangeActor {
-    type Args = ExchangeArgs;
-    type Event = ();
-    type Msg = ExchangeMsg;
-    type State = ExchangeState;
     const NAME: &'static str = "exchange";
 
-    async fn setup(
-        cx: &mut darin::prelude::Setup<Self>,
-        args: Self::Args,
-    ) -> Result<Self::State, darin::Error> {
-        return Ok(ExchangeState {
-            map: Default::default(),
-        });
+    type Args = ExchangeArgs;
+    type Msg = ExchangeMsg;
+    type Event = ();
+    type State = ExchangeState;
+
+    async fn setup(cx: &mut Setup<Self>, args: ExchangeArgs) -> Result<ExchangeState, Error> {
+        let mut state = ExchangeState {
+            books: BTreeMap::new(),
+        };
+        for symbol in args.symbols {
+            book(&mut state, cx, symbol);
+        }
+        Ok(state)
     }
 
     fn handle(
-        state: &mut Self::State,
-        msg: Self::Msg,
-        ctx: &mut darin::prelude::Ctx<Self>,
-    ) -> Result<(), darin::Error> {
+        state: &mut ExchangeState,
+        msg: ExchangeMsg,
+        ctx: &mut Ctx<Self>,
+    ) -> Result<(), Error> {
         match msg {
-            ExchangeMsg::Book { symbol, reply } => {
-                if !state.map.contains_key(&symbol) {
-                    let child = ctx.spawn_child(BookArgs {
-                        symbol: symbol.clone(),
-                    });
-                    reply.send(child.clone());
-                    state.map.insert(symbol, child);
-                }
-            }
+            ExchangeMsg::Book { symbol, reply } => reply.send(book(state, ctx, symbol)),
         }
-        return Ok(());
+        Ok(())
     }
+}
 
-    fn stopped(_state: &mut Self::State) {}
+/// The book of `symbol`, spawned if there is none yet.
+fn book(
+    state: &mut ExchangeState,
+    ctx: &mut Ctx<ExchangeActor>,
+    symbol: String,
+) -> ActorRef<BookActor> {
+    state
+        .books
+        .entry(symbol)
+        .or_insert_with_key(|symbol| {
+            ctx.spawn_child(BookArgs {
+                symbol: symbol.clone(),
+            })
+        })
+        .clone()
 }
