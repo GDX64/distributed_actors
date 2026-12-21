@@ -50,6 +50,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "darin-exchange"
+version = "0.1.0"
+dependencies = [
+ "darin",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "darin-mapreduce"
 version = "0.1.0"
 dependencies = [
