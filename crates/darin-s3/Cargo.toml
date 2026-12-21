@@ -1,0 +1,13 @@
+[package]
+name = "darin-s3"
+description = "A small replicated object store on darin actors"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+darin = { path = "../darin" }
+serde.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
