@@ -4,6 +4,8 @@
 //! - `Up` for a node that joins after the actor started
 //! - `Down` when the link is cut, after the `on_exit` of actors on that node
 //! - `Up` again on reconnect, and spawning a new child on the node then
+//! - `peers()` for nodes that were up before the actor started, which
+//!   `on_peer` does not report
 
 mod common;
 
@@ -58,6 +60,9 @@ enum WatcherMsg {
     ChildExited(ExitReason),
     Log(ReplyTo<Vec<String>>),
     Child(ReplyTo<Option<ActorRef<Echo>>>),
+    Peers(ReplyTo<Vec<NodeId>>),
+    /// Spawns another watcher of the same host, as a child.
+    SpawnWatcher(ReplyTo<ActorRef<Watcher>>),
 }
 
 struct WatcherState {
@@ -75,21 +80,25 @@ impl Actor for Watcher {
 
     async fn setup(cx: &mut Setup<Self>, host: NodeId) -> Result<WatcherState, Error> {
         cx.on_peer(WatcherMsg::Peer);
-        Ok(WatcherState {
+        let mut state = WatcherState {
             host,
             child: None,
             log: Vec::new(),
-        })
+        };
+        // A host that is up already is never reported by on_peer.
+        if cx.peers().contains(&host) {
+            spawn_echo(&mut state, cx);
+        }
+        Ok(state)
     }
 
     fn handle(state: &mut WatcherState, msg: WatcherMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WatcherMsg::Peer(change) => {
                 state.log.push(format!("{change:?}"));
-                if change == PeerChange::Up(state.host) {
-                    let child = ctx.spawn_child_on::<Echo>(state.host, ());
-                    ctx.on_exit(&child, WatcherMsg::ChildExited);
-                    state.child = Some(child);
+                // Up can also come for a host peers() already listed.
+                if change == PeerChange::Up(state.host) && state.child.is_none() {
+                    spawn_echo(state, ctx);
                 }
             }
             WatcherMsg::ChildExited(reason) => {
@@ -98,9 +107,21 @@ impl Actor for Watcher {
             }
             WatcherMsg::Log(reply) => reply.send(state.log.clone()),
             WatcherMsg::Child(reply) => reply.send(state.child.clone()),
+            WatcherMsg::Peers(reply) => reply.send(ctx.peers()),
+            WatcherMsg::SpawnWatcher(reply) => reply.send(ctx.spawn_child::<Watcher>(state.host)),
         }
         Ok(())
     }
+}
+
+fn spawn_echo(state: &mut WatcherState, ctx: &mut Ctx<Watcher>) {
+    let child = ctx.spawn_child_on::<Echo>(state.host, ());
+    ctx.on_exit(&child, WatcherMsg::ChildExited);
+    state.child = Some(child);
+}
+
+async fn peers(watcher: &ActorRef<Watcher>) -> Vec<NodeId> {
+    watcher.ask(WatcherMsg::Peers).await.unwrap()
 }
 
 async fn log(watcher: &ActorRef<Watcher>) -> Vec<String> {
@@ -162,6 +183,50 @@ async fn peers_up_and_down() {
     child_answers(&watcher, NODE_B).await;
     assert_eq!(log(&watcher).await.last().unwrap(), "Up(NodeId(2))");
     assert_eq!(log(&watcher).await.len(), 4);
+
+    app.shutdown().await;
+    node_b.stop();
+}
+
+test_on_both_runtimes!(peers_that_were_up_already);
+
+async fn peers_that_were_up_already() {
+    let net = InMemoryNetwork::new();
+    let node_b = App::builder()
+        .node_id(NODE_B)
+        .transport(net.endpoint())
+        .register::<Echo>()
+        .start();
+    let app = App::builder()
+        .node_id(NODE_A)
+        .transport(net.endpoint())
+        .mount::<Watcher>(NODE_B)
+        .await
+        .unwrap();
+    let root = app.root();
+    eventually("node A knows node B is up", || async {
+        peers(&root).await == [NODE_B]
+    })
+    .await;
+
+    // A watcher started now is never told of node B by on_peer, but
+    // peers() lists it, so it puts a child there from setup.
+    let watcher = root.ask(WatcherMsg::SpawnWatcher).await.unwrap();
+    child_answers(&watcher, NODE_B).await;
+    assert_eq!(log(&watcher).await, Vec::<String>::new());
+
+    // peers() follows the link going down and coming back.
+    net.disconnect(NODE_A, NODE_B);
+    eventually("node B no longer listed", || async {
+        peers(&watcher).await.is_empty()
+    })
+    .await;
+    net.reconnect(NODE_A, NODE_B);
+    eventually("node B listed again", || async {
+        peers(&watcher).await == [NODE_B]
+    })
+    .await;
+    child_answers(&watcher, NODE_B).await;
 
     app.shutdown().await;
     node_b.stop();

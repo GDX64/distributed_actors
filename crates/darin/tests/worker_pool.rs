@@ -156,7 +156,9 @@ impl Actor for Pool {
         match msg {
             PoolMsg::AddWorker(id) => {
                 let worker = ctx.spawn_child::<Worker>(WorkerArgs { id });
-                ctx.on_event(&worker, move |e| PoolMsg::FromWorker(id, e));
+                ctx.on_event(&worker, move |e, _| async move {
+                    Some(PoolMsg::FromWorker(id, e))
+                });
                 ctx.on_exit(&worker, move |_reason| PoolMsg::WorkerExited(id));
                 state.workers.insert(id, worker);
             }

@@ -1,7 +1,7 @@
 //! A node hosts actors and routes the frames it receives to them.
 
 use std::any::{Any, type_name};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -72,6 +72,8 @@ pub(crate) struct NodeInner {
     resources: Resources,
     actors: Mutex<HashMap<ActorId, UnboundedSender<Frame>>>,
     pending: Mutex<HashMap<RequestId, PendingAsk>>,
+    /// The peers that are up. Updated before actors are told of a change.
+    peers: Mutex<BTreeSet<NodeId>>,
     /// Why actors that failed to spawn are gone, for late exit subscribers.
     tombstones: Mutex<HashMap<ActorId, ExitReason>>,
     next_id: AtomicU64,
@@ -104,6 +106,7 @@ impl Node {
                 resources,
                 actors: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
+                peers: Mutex::new(BTreeSet::new()),
                 tombstones: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
                 stopped: AtomicBool::new(false),
@@ -197,6 +200,11 @@ impl Node {
         self.inner.actors.lock().unwrap().remove(&actor);
     }
 
+    /// The peers that are up right now, by id.
+    pub(crate) fn peers(&self) -> Vec<NodeId> {
+        self.inner.peers.lock().unwrap().iter().copied().collect()
+    }
+
     pub(crate) fn root_status(&self) -> watch::Receiver<RootStatus> {
         self.inner.root_status.subscribe()
     }
@@ -273,6 +281,7 @@ impl Node {
     /// A peer is gone: asks to it fail, and every local actor is told so it
     /// can fail its own watches, children and subscribers on that node.
     fn peer_down(&self, peer: NodeId) {
+        self.inner.peers.lock().unwrap().remove(&peer);
         let lost: Vec<ReplySender> = {
             let mut pending = self.inner.pending.lock().unwrap();
             let ids: Vec<RequestId> = pending
@@ -294,6 +303,7 @@ impl Node {
 
     /// A peer is reachable, for the first time or again in a new session.
     fn peer_up(&self, peer: NodeId) {
+        self.inner.peers.lock().unwrap().insert(peer);
         self.tell_actors(|| Frame::PeerUp { node: peer });
     }
 
@@ -313,6 +323,10 @@ impl Node {
     }
 
     fn spawn_failed(&self, me: ActorAddr, parent: Option<ActorAddr>, reason: ExitReason) {
+        eprintln!(
+            "darin: could not spawn an actor on node {}: {reason:?}",
+            self.id().0
+        );
         self.inner
             .tombstones
             .lock()
@@ -324,6 +338,7 @@ impl Node {
                 &Frame::ChildExited {
                     to: parent.actor,
                     child: me,
+                    reason,
                 },
             ),
             None => self.set_root_status(RootStatus::Exited(reason)),
@@ -410,6 +425,7 @@ impl Node {
                         node: to,
                         actor: *actor,
                     },
+                    reason: ExitReason::NodeLost,
                 },
             ),
             _ => {}

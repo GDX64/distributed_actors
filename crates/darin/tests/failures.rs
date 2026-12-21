@@ -1,6 +1,6 @@
 //! What happens when things go wrong: a child whose type is not registered,
-//! children that fail or panic, setup errors, and asks that are never
-//! answered.
+//! watched or not, children that fail or panic, setup errors, and asks that
+//! are never answered.
 
 mod common;
 
@@ -277,4 +277,64 @@ async fn root_setup_errors_fail_mount() {
         .await
         .expect("root actor should mount with its resource");
     app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Careless: spawns a child it does not watch.
+// ---------------------------------------------------------------------------
+
+struct Careless;
+
+#[derive(Serialize, Deserialize)]
+enum CarelessMsg {
+    SpawnUnregistered,
+    SpawnFragile,
+    Ping(ReplyTo<()>),
+}
+
+impl Actor for Careless {
+    const NAME: &'static str = "careless";
+    type Args = ();
+    type Msg = CarelessMsg;
+    type Event = ();
+    type State = ();
+
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn handle(_state: &mut (), msg: CarelessMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+        match msg {
+            CarelessMsg::SpawnUnregistered => {
+                ctx.spawn_child::<Unregistered>(());
+            }
+            CarelessMsg::SpawnFragile => {
+                ctx.spawn_child::<Fragile>(());
+            }
+            CarelessMsg::Ping(reply) => reply.send(()),
+        }
+        Ok(())
+    }
+}
+
+test_on_both_runtimes!(unwatched_spawn_failure_fails_the_parent);
+
+async fn unwatched_spawn_failure_fails_the_parent() {
+    let app = App::builder()
+        .register::<Fragile>()
+        .mount::<Careless>(())
+        .await
+        .expect("root actor should mount");
+    let careless = app.root();
+
+    // A child that spawns fine needs no watching.
+    careless.send(CarelessMsg::SpawnFragile);
+    careless.ask(CarelessMsg::Ping).await.unwrap();
+
+    // One that cannot be spawned, and that nothing watches, fails its parent.
+    careless.send(CarelessMsg::SpawnUnregistered);
+    let ExitReason::Failed(Error::ChildSpawnFailed(why)) = app.join().await else {
+        panic!("the parent should fail with ChildSpawnFailed");
+    };
+    assert!(why.contains("`unregistered` is not registered"), "{why}");
 }

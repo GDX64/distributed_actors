@@ -1,5 +1,5 @@
-use darin::Error;
 use darin::prelude::*;
+use darin::{ActorAddr, Error};
 use serde::{Deserialize, Serialize};
 
 use crate::job::{Bucket, Bytes};
@@ -41,6 +41,7 @@ pub enum CoordinatorMsg {
     #[doc(hidden)]
     WorkerExited {
         worker: usize,
+        addr: ActorAddr,
         reason: ExitReason,
     },
 }
@@ -77,8 +78,8 @@ pub struct CoordinatorState {
 
 struct Slot {
     node: NodeId,
-    worker: ActorRef<Worker>,
-    alive: bool,
+    /// The worker, while it runs. `None` until the node comes up.
+    worker: Option<ActorRef<Worker>>,
     busy: bool,
 }
 
@@ -115,17 +116,18 @@ impl Actor for Coordinator {
         if args.partitions == 0 {
             return Err(Error::custom("a job needs at least one partition"));
         }
-        // A worker node that is not up yet, or is lost later, gets a new
-        // worker when it comes up.
+        // Workers start on the nodes that are up. The others, and any node
+        // lost later, get a worker when they come up.
         cx.on_peer(CoordinatorMsg::Peer);
+        let up = cx.peers();
+        let here = cx.node_id();
         let workers = args
             .worker_nodes
             .into_iter()
             .enumerate()
             .map(|(index, node)| Slot {
                 node,
-                worker: spawn_worker(cx, index, node),
-                alive: true,
+                worker: (node == here || up.contains(&node)).then(|| spawn_worker(cx, index, node)),
                 busy: false,
             })
             .collect();
@@ -160,7 +162,7 @@ impl Actor for Coordinator {
                 });
             }
             CoordinatorMsg::Status(reply) => reply.send(Status {
-                live_workers: state.workers.iter().filter(|w| w.alive).count(),
+                live_workers: state.workers.iter().filter(|w| w.worker.is_some()).count(),
                 running: state.job.is_some(),
             }),
             CoordinatorMsg::FromWorker { worker, event } => {
@@ -171,9 +173,8 @@ impl Actor for Coordinator {
             }
             CoordinatorMsg::Peer(PeerChange::Up(node)) => {
                 for (index, slot) in state.workers.iter_mut().enumerate() {
-                    if slot.node == node && !slot.alive {
-                        slot.worker = spawn_worker(ctx, index, node);
-                        slot.alive = true;
+                    if slot.node == node && slot.worker.is_none() {
+                        slot.worker = Some(spawn_worker(ctx, index, node));
                         slot.busy = false;
                         ctx.emit(JobEvent::WorkerUp { node });
                     }
@@ -181,9 +182,17 @@ impl Actor for Coordinator {
             }
             // Lost workers are reported one by one through `on_exit`.
             CoordinatorMsg::Peer(PeerChange::Down(_)) => {}
-            CoordinatorMsg::WorkerExited { worker, reason } => {
+            CoordinatorMsg::WorkerExited {
+                worker,
+                addr,
+                reason,
+            } => {
                 let slot = &mut state.workers[worker];
-                slot.alive = false;
+                // Only the slot's current worker; not one it replaced.
+                if slot.worker.as_ref().map(|w| w.addr()) != Some(addr) {
+                    return Ok(());
+                }
+                slot.worker = None;
                 slot.busy = false;
                 let node = slot.node;
                 ctx.emit(JobEvent::WorkerLost { node, reason });
@@ -200,12 +209,18 @@ impl Actor for Coordinator {
 /// Spawns the worker of slot `index` on `node` and listens to it.
 fn spawn_worker(ctx: &mut Ctx<Coordinator>, index: usize, node: NodeId) -> ActorRef<Worker> {
     let worker = ctx.spawn_child_on::<Worker>(node, ());
-    ctx.on_event(&worker, move |event| CoordinatorMsg::FromWorker {
-        worker: index,
-        event,
+    // Awaits nothing, so each event is handled in the order it arrived,
+    // before the worker's exit if it stops right after.
+    ctx.on_event(&worker, move |event, _| async move {
+        Some(CoordinatorMsg::FromWorker {
+            worker: index,
+            event,
+        })
     });
+    let addr = worker.addr();
     ctx.on_exit(&worker, move |reason| CoordinatorMsg::WorkerExited {
         worker: index,
+        addr,
         reason,
     });
     worker
@@ -299,19 +314,23 @@ fn schedule(state: &mut CoordinatorState, ctx: &mut Ctx<Coordinator>) {
         finish(state, ctx, Ok(output));
         return;
     }
-    if !state.workers.iter().any(|w| w.alive) {
+    if state.workers.iter().all(|w| w.worker.is_none()) {
         finish(state, ctx, Err(Error::custom("every worker was lost")));
         return;
     }
 
-    let refs: Vec<ActorRef<Worker>> = state.workers.iter().map(|w| w.worker.clone()).collect();
+    let refs: Vec<Option<ActorRef<Worker>>> =
+        state.workers.iter().map(|w| w.worker.clone()).collect();
     for (index, slot) in state.workers.iter_mut().enumerate() {
-        if !slot.alive || slot.busy {
+        let Some(worker) = &slot.worker else {
+            continue;
+        };
+        if slot.busy {
             continue;
         }
         if let Some(task) = job.maps.iter().position(|t| *t == Task::Pending) {
             job.maps[task] = Task::Running(index);
-            slot.worker.send(WorkerMsg::Map {
+            worker.send(WorkerMsg::Map {
                 job: job.id,
                 name: job.name.clone(),
                 task,
@@ -322,7 +341,7 @@ fn schedule(state: &mut CoordinatorState, ctx: &mut Ctx<Coordinator>) {
             && let Some(partition) = job.reduces.iter().position(|t| *t == Task::Pending)
         {
             job.reduces[partition] = Task::Running(index);
-            slot.worker.send(WorkerMsg::Reduce {
+            worker.send(WorkerMsg::Reduce {
                 job: job.id,
                 name: job.name.clone(),
                 partition,
@@ -338,12 +357,12 @@ fn schedule(state: &mut CoordinatorState, ctx: &mut Ctx<Coordinator>) {
 /// The worker holding each map task's output, once every map is done.
 fn map_sources(
     maps: &[Task],
-    workers: &[ActorRef<Worker>],
+    workers: &[Option<ActorRef<Worker>>],
 ) -> Option<Vec<(ActorRef<Worker>, usize)>> {
     maps.iter()
         .enumerate()
         .map(|(task, t)| match t {
-            Task::Done(worker) => Some((workers[*worker].clone(), task)),
+            Task::Done(worker) => workers[*worker].clone().map(|w| (w, task)),
             _ => None,
         })
         .collect()
@@ -358,7 +377,7 @@ fn finish(state: &mut CoordinatorState, ctx: &mut Ctx<Coordinator>, result: Resu
         ok: result.is_ok(),
     });
     job.reply.send(result);
-    for slot in state.workers.iter().filter(|w| w.alive) {
-        slot.worker.send(WorkerMsg::Forget { job: job.id });
+    for worker in state.workers.iter().filter_map(|w| w.worker.as_ref()) {
+        worker.send(WorkerMsg::Forget { job: job.id });
     }
 }

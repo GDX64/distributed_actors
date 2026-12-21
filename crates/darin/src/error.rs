@@ -37,6 +37,9 @@ pub enum Error {
     Missing(String),
     /// The root actor stopped before its `setup` finished.
     RootFailed(Box<ExitReason>),
+    /// A child that nothing watched with `on_exit` could not be spawned,
+    /// so its parent fails with this.
+    ChildSpawnFailed(String),
     /// An error from user code.
     Custom(String),
 }
@@ -73,6 +76,7 @@ impl fmt::Display for Error {
             ),
             Error::Missing(key) => write!(f, "nothing was provided under `{key}`"),
             Error::RootFailed(reason) => write!(f, "the root actor failed to start: {reason:?}"),
+            Error::ChildSpawnFailed(reason) => write!(f, "a child could not be spawned: {reason}"),
             Error::Custom(message) => write!(f, "{message}"),
         }
     }

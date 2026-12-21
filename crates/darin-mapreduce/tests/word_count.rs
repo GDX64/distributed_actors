@@ -404,7 +404,7 @@ async fn every_worker_lost() {
             None => panic!("the coordinator stopped"),
         }
     }
-    lost.sort_by_key(|node| node.0);
+    lost.sort();
     assert_eq!(lost, WORKERS);
 
     assert_eq!(
@@ -487,9 +487,11 @@ async fn workers_start_after_the_coordinator() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
 
-    // No worker node is up yet: every worker is lost right away.
+    // No worker node is up yet, so the coordinator waits for them.
     let app = mount_driver(&net).await;
     let mut events = app.root().subscribe();
+    let status = app.root().ask(CoordinatorMsg::Status).await.unwrap();
+    assert_eq!(status.live_workers, 0);
 
     let workers = WORKERS
         .iter()
@@ -503,7 +505,7 @@ async fn workers_start_after_the_coordinator() {
             joined.push(node);
         }
     }
-    joined.sort_by_key(|node| node.0);
+    joined.sort();
     assert_eq!(joined, WORKERS);
 
     let cluster = Cluster { app, workers };

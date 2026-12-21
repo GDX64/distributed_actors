@@ -15,8 +15,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 - `crates/darin/src`:
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
-    `on_exit`, `on_peer`, `spawn_task`, `emit`, `provide`, `inject`,
-    `resource`, ...)
+    `on_exit`, `on_peer`, `peers`, `spawn_task`, `emit`, `provide`,
+    `inject`, `resource`, ...), and `TaskCtx` for `on_event` handlers
   - `runtime.rs`: each actor's run loop and its shutdown order
   - `node.rs`: routes frames to actors, pending asks, lost peers
   - `frame.rs`: the wire protocol between nodes
@@ -46,7 +46,10 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
 - **State changes only in `handle`**, which is synchronous and handles one
   message at a time. Async work goes in `ctx.spawn_task`, whose result comes
   back as a message. Hook callbacks map things into the actor's own `Msg`;
-  they never touch state.
+  they never touch state. `on_event` handlers return a future that may end
+  in a message (`None` ignores the event) and get a `TaskCtx`, which can
+  reach other actors but not the actor's state. A handler that awaits
+  nothing keeps the order of events; one that does is run as a task.
 - **Nothing outlives its owner.** Children, subscriptions, tasks and timers
   belong to the actor and are cleaned up when it stops, in this order: drop
   tasks, stop children, run cleanup hooks, notify watchers and the parent.
@@ -54,6 +57,10 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
   report peers going up and down. Actor semantics live in the node.
 - **Nodes are peers.** There is no master node; hierarchy comes from the
   actor tree. Coordination, when needed, should be built from actors.
+- **Spawns fail late.** `spawn_child` returns a ref at once; the host node
+  decides. A child that cannot be spawned is logged, and fails its parent
+  with `Error::ChildSpawnFailed` unless the parent watched it with `on_exit`
+  in the same call.
 - **Errors are values.** `setup` and `handle` return `Result<_, darin::Error>`.
   `darin::Error` is serializable because it crosses nodes, so it holds
   messages, not source errors. Missing values are `Ok(None)`; wrong types are

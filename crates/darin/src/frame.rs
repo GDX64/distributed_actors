@@ -83,10 +83,12 @@ pub(crate) enum Frame {
         subscription: SubscriptionId,
         reason: ExitReason,
     },
-    /// Sent to the parent when one of its children has fully stopped.
+    /// Sent to the parent when one of its children has fully stopped, or
+    /// could not be spawned.
     ChildExited {
         to: ActorId,
         child: ActorAddr,
+        reason: ExitReason,
     },
     Stop {
         to: ActorId,

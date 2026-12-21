@@ -13,7 +13,7 @@ use crate::codec;
 use crate::context::{Ctx, PeerChange};
 use crate::error::Error;
 use crate::frame::{Frame, ReplyAddr};
-use crate::ids::{ActorAddr, NodeId};
+use crate::ids::{ActorAddr, NodeId, SubscriptionId};
 use crate::node::{Node, RootStatus, Spawned};
 
 /// How long an actor waits for its children to stop during shutdown.
@@ -79,7 +79,14 @@ async fn run<A: Actor>(
 ) -> ExitReason {
     let args = match codec::decode::<A::Args>(&ctx.node, &args) {
         Ok(args) => args,
-        Err(error) => return ExitReason::SpawnFailed(format!("could not decode args: {error}")),
+        Err(error) => {
+            let reason = format!("could not decode the args of `{}`: {error}", A::NAME);
+            eprintln!(
+                "darin: could not spawn an actor on node {}: {reason}",
+                ctx.node.id().0
+            );
+            return ExitReason::SpawnFailed(reason);
+        }
     };
     // Children spawned by a failed setup are never started; shutdown stops them.
     match AssertUnwindSafe(A::setup(ctx, args)).catch_unwind().await {
@@ -111,7 +118,8 @@ async fn run<A: Actor>(
         let exit = match next {
             Next::Frame(None) => Some(ExitReason::Stopped),
             Next::Frame(Some(frame)) => on_frame(ctx, state, frame),
-            Next::Task(Ok(msg)) => dispatch(ctx, state, msg),
+            Next::Task(Ok(Some(msg))) => dispatch(ctx, state, msg),
+            Next::Task(Ok(None)) => None,
             Next::Task(Err(error)) if error.is_panic() => {
                 Some(ExitReason::Panicked(panic_message(error.into_panic())))
             }
@@ -141,16 +149,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             subscription,
             payload,
             ..
-        } => {
-            let msg = ctx.event_handlers.get(&subscription)?(&ctx.node, &payload);
-            match msg {
-                Ok(msg) => dispatch(ctx, state, msg),
-                Err(error) => {
-                    eprintln!("darin: `{}` could not decode an event: {error}", A::NAME);
-                    None
-                }
-            }
-        }
+        } => on_event(ctx, state, subscription, &payload),
         Frame::Exited {
             from,
             subscription,
@@ -161,9 +160,15 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             ctx.forget(from);
             dispatch(ctx, state, handler?(reason))
         }
-        Frame::ChildExited { child, .. } => {
+        Frame::ChildExited { child, reason, .. } => {
             ctx.children.remove(&child);
-            None
+            let watched = ctx.watched_children.remove(&child);
+            match reason {
+                ExitReason::SpawnFailed(why) if !watched => {
+                    Some(ExitReason::Failed(Error::ChildSpawnFailed(why)))
+                }
+                _ => None,
+            }
         }
         Frame::Subscribe { subscription, .. } => {
             ctx.add_subscriber(subscription);
@@ -189,6 +194,38 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
         Frame::PeerUp { node } => dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Up(node))),
         Frame::Stop { .. } => Some(ExitReason::Stopped),
         Frame::Start { .. } | Frame::Spawn { .. } | Frame::Reply { .. } => None,
+    }
+}
+
+/// Runs the handler of an event. Its future is polled once: if it is done,
+/// its message is handled now, in the order the event arrived; otherwise it
+/// becomes one of the actor's tasks.
+fn on_event<A: Actor>(
+    ctx: &mut Ctx<A>,
+    state: &mut A::State,
+    subscription: SubscriptionId,
+    payload: &[u8],
+) -> Option<ExitReason> {
+    let handler = ctx.event_handlers.get(&subscription)?;
+    let task_ctx = ctx.task_ctx();
+    let polled = catch_unwind(AssertUnwindSafe(|| {
+        handler(&ctx.node, payload, task_ctx).map(|mut work| match (&mut work).now_or_never() {
+            Some(msg) => Ok(msg),
+            None => Err(work),
+        })
+    }));
+    match polled {
+        Err(panic) => Some(ExitReason::Panicked(panic_message(panic))),
+        Ok(Err(error)) => {
+            eprintln!("darin: `{}` could not decode an event: {error}", A::NAME);
+            None
+        }
+        Ok(Ok(Ok(Some(msg)))) => dispatch(ctx, state, msg),
+        Ok(Ok(Ok(None))) => None,
+        Ok(Ok(Err(work))) => {
+            ctx.tasks.spawn(work);
+            None
+        }
     }
 }
 
@@ -231,6 +268,7 @@ async fn shut_down<A: Actor>(
             match inbox.recv().await {
                 Some(Frame::ChildExited { child, .. }) => {
                     ctx.children.remove(&child);
+                    ctx.watched_children.remove(&child);
                 }
                 Some(frame) => reject_while_stopping(ctx, frame),
                 None => break,
@@ -284,6 +322,7 @@ async fn shut_down<A: Actor>(
             &Frame::ChildExited {
                 to: parent.actor,
                 child: ctx.me,
+                reason,
             },
         ),
         None => ctx.node.set_root_status(RootStatus::Exited(reason)),

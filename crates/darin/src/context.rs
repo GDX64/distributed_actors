@@ -1,6 +1,9 @@
 use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,7 +20,10 @@ use crate::node::Node;
 /// The context `setup` receives. The same hooks are available in `handle`.
 pub type Setup<A> = Ctx<A>;
 
-type EventHandler<A> = Box<dyn Fn(&Node, &[u8]) -> Result<<A as Actor>::Msg, DecodeError> + Send>;
+/// What an event handler returns: work that may end in a message.
+pub(crate) type EventWork<A> = Pin<Box<dyn Future<Output = Option<<A as Actor>::Msg>> + Send>>;
+pub(crate) type EventHandler<A> =
+    Box<dyn Fn(&Node, &[u8], TaskCtx<A>) -> Result<EventWork<A>, DecodeError> + Send>;
 pub(crate) type ExitHandler<A> = Box<dyn FnOnce(ExitReason) -> <A as Actor>::Msg + Send>;
 pub(crate) type PeerHandler<A> = Box<dyn Fn(PeerChange) -> <A as Actor>::Msg + Send>;
 
@@ -37,7 +43,8 @@ pub struct Ctx<A: Actor> {
     pub(crate) node: Node,
     pub(crate) me: ActorAddr,
     pub(crate) parent: Option<ActorAddr>,
-    pub(crate) tasks: JoinSet<A::Msg>,
+    /// Tasks owned by the actor. Each may end in a message for `handle`.
+    pub(crate) tasks: JoinSet<Option<A::Msg>>,
     pub(crate) event_handlers: HashMap<SubscriptionId, EventHandler<A>>,
     pub(crate) exit_handlers: HashMap<SubscriptionId, ExitHandler<A>>,
     pub(crate) peer_handlers: Vec<PeerHandler<A>>,
@@ -48,13 +55,16 @@ pub struct Ctx<A: Actor> {
     /// Actors to notify when this actor stops.
     pub(crate) exit_subscribers: Vec<Subscription>,
     pub(crate) children: HashSet<ActorAddr>,
+    /// Children watched with `on_exit`, until they have exited. A child
+    /// that fails to spawn and is not in here fails this actor.
+    pub(crate) watched_children: HashSet<ActorAddr>,
     /// Children spawned during the current `setup` or `handle` call. They
     /// are started when it returns.
     unstarted: Vec<ActorAddr>,
     pub(crate) cleanups: Vec<Box<dyn FnOnce() + Send>>,
     pub(crate) stop_requested: bool,
     /// What the ancestors provided. Read by `inject`.
-    inherited: Provided,
+    inherited: Arc<Provided>,
     /// What this actor provides to its descendants, on top of `inherited`.
     provided: Provided,
 }
@@ -78,10 +88,11 @@ impl<A: Actor> Ctx<A> {
             event_subscribers: Vec::new(),
             exit_subscribers: Vec::new(),
             children: HashSet::new(),
+            watched_children: HashSet::new(),
             unstarted: Vec::new(),
             cleanups: Vec::new(),
             stop_requested: false,
-            inherited,
+            inherited: Arc::new(inherited),
             provided: Provided::new(),
         }
     }
@@ -122,19 +133,7 @@ impl<A: Actor> Ctx<A> {
     /// `Ok(None)` if none did; an error if it was provided with another type
     /// or cannot be decoded. An actor does not see its own `provide`s.
     pub fn inject<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
-        let Some(value) = self.inherited.get(key) else {
-            return Ok(None);
-        };
-        if value.type_name != type_name::<T>() {
-            return Err(Error::TypeMismatch {
-                key: key.to_owned(),
-                provided: value.type_name.clone(),
-                requested: type_name::<T>().to_owned(),
-            });
-        }
-        codec::decode(&self.node, &value.bytes)
-            .map(Some)
-            .map_err(|e| Error::Decode(format!("`{key}`: {e}")))
+        inject(&self.node, &self.inherited, key)
     }
 
     /// Runs when the actor stops, after its tasks are dropped and its
@@ -175,20 +174,54 @@ impl<A: Actor> Ctx<A> {
         ActorRef::new(self.node.clone(), child)
     }
 
-    /// Turns the events of `target` into messages for this actor.
-    pub fn on_event<C: Actor>(
-        &mut self,
-        target: &ActorRef<C>,
-        map: impl Fn(C::Event) -> A::Msg + Send + 'static,
-    ) {
+    /// Handles the events of `target`. For each event, `handler` gets the
+    /// event and a [`TaskCtx`], and returns a future that may end in a
+    /// message for this actor: `None` ignores the event. The future can do
+    /// async work, such as asking other actors, but it cannot change state:
+    /// only `handle`, given the message, does that.
+    ///
+    /// The future is polled once right away. If it is already done, which
+    /// is the case for one that awaits nothing, its message is handled at
+    /// once, in the order the event arrived. Otherwise it runs as a task of
+    /// this actor, dropped if the actor stops, and its message comes when
+    /// it is done, after later messages and events.
+    ///
+    /// ```ignore
+    /// ctx.on_event(&worker, |event, _| async move { Some(Msg::FromWorker(event)) });
+    /// ```
+    pub fn on_event<C, F, Fut>(&mut self, target: &ActorRef<C>, handler: F)
+    where
+        C: Actor,
+        F: Fn(C::Event, TaskCtx<A>) -> Fut + Send + 'static,
+        Fut: Future<Output = Option<A::Msg>> + Send + 'static,
+    {
         let id = self.subscribe(target.addr(), SubscriptionKind::Event);
         self.event_handlers.insert(
             id,
-            Box::new(move |node, bytes| codec::decode::<C::Event>(node, bytes).map(&map)),
+            Box::new(move |node, bytes, cx| {
+                let event = codec::decode::<C::Event>(node, bytes)?;
+                Ok(Box::pin(handler(event, cx)) as EventWork<A>)
+            }),
         );
     }
 
+    /// What an event handler's future can use.
+    pub(crate) fn task_ctx(&self) -> TaskCtx<A> {
+        TaskCtx {
+            node: self.node.clone(),
+            me: self.me,
+            inherited: self.inherited.clone(),
+            _actor: PhantomData,
+        }
+    }
+
     /// Sends this actor a message when `target` stops.
+    ///
+    /// A child that cannot be spawned, for example because its type is not
+    /// registered on its node, fails its parent with
+    /// [`Error::ChildSpawnFailed`], unless the parent watches it with
+    /// `on_exit` in the same call that spawned it: then it gets
+    /// [`ExitReason::SpawnFailed`] here instead.
     pub fn on_exit<C>(
         &mut self,
         target: &ActorRef<C>,
@@ -196,14 +229,28 @@ impl<A: Actor> Ctx<A> {
     ) {
         let id = self.subscribe(target.addr(), SubscriptionKind::Exit);
         self.exit_handlers.insert(id, Box::new(map));
+        if self.children.contains(&target.addr()) {
+            self.watched_children.insert(target.addr());
+        }
     }
 
     /// Sends this actor a message when a peer node comes up or is lost. A
-    /// peer that comes up after `setup` starts is reported, even if it
-    /// came up before `setup` returned. On `Down`, the `on_exit` handlers of
+    /// peer that comes up after the actor is spawned is reported, even if
+    /// it came up before `setup` returned. Peers already up before then are
+    /// not: read them with [`peers`](Self::peers). On `Down`, the `on_exit` handlers of
     /// actors on that node run first.
     pub fn on_peer(&mut self, map: impl Fn(PeerChange) -> A::Msg + Send + 'static) {
         self.peer_handlers.push(Box::new(map));
+    }
+
+    /// The peer nodes that are up right now, by id, not counting this node.
+    ///
+    /// `on_peer` reports only changes that reach the actor after it is
+    /// spawned. To know every peer, read this in `setup`, where `on_peer` is
+    /// registered: a peer that comes up around that time can be both listed
+    /// here and reported as `Up`, so handle `Up` for a known peer.
+    pub fn peers(&self) -> Vec<NodeId> {
+        self.node.peers()
     }
 
     /// Turns a peer change into this actor's messages, one per `on_peer`.
@@ -218,7 +265,7 @@ impl<A: Actor> Ctx<A> {
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        self.tasks.spawn(async move { map(task.await) });
+        self.tasks.spawn(async move { Some(map(task.await)) });
     }
 
     /// Sends an event to every subscriber.
@@ -264,7 +311,7 @@ impl<A: Actor> Ctx<A> {
     /// What children inherit: the ancestors' values, overridden by this
     /// actor's own.
     fn provided_to_children(&self) -> Provided {
-        let mut provided = self.inherited.clone();
+        let mut provided = (*self.inherited).clone();
         provided.extend(self.provided.iter().map(|(k, v)| (k.clone(), v.clone())));
         provided
     }
@@ -296,6 +343,7 @@ impl<A: Actor> Ctx<A> {
         self.event_subscribers.retain(|s| s.subscriber.node != node);
         self.exit_subscribers.retain(|s| s.subscriber.node != node);
         self.children.retain(|c| c.node != node);
+        self.watched_children.retain(|c| c.node != node);
         let lost: Vec<ActorAddr> = self
             .watching
             .keys()
@@ -333,4 +381,76 @@ impl<A: Actor> Ctx<A> {
                 .send(child.node, &Frame::Start { to: child.actor });
         }
     }
+}
+
+/// The context of work an actor runs outside its turn, such as the future
+/// of an `on_event` handler. It can reach other actors and read what the
+/// actor can read, but not change the actor: that is for `handle`, through
+/// the message the work returns or sends.
+pub struct TaskCtx<A> {
+    node: Node,
+    me: ActorAddr,
+    inherited: Arc<Provided>,
+    _actor: PhantomData<fn() -> A>,
+}
+
+impl<A: Actor> TaskCtx<A> {
+    /// A ref to the actor, to send it more messages.
+    pub fn myself(&self) -> ActorRef<A> {
+        ActorRef::new(self.node.clone(), self.me)
+    }
+
+    /// Like [`Ctx::resource`].
+    pub fn resource<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, Error> {
+        self.node.resource::<T>(key)
+    }
+
+    /// Like [`Ctx::inject`].
+    pub fn inject<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
+        inject(&self.node, &self.inherited, key)
+    }
+
+    /// The node the actor runs on.
+    pub fn node_id(&self) -> NodeId {
+        self.node.id()
+    }
+
+    /// Like [`Ctx::peers`].
+    pub fn peers(&self) -> Vec<NodeId> {
+        self.node.peers()
+    }
+}
+
+impl<A> Clone for TaskCtx<A> {
+    fn clone(&self) -> Self {
+        Self {
+            node: self.node.clone(),
+            me: self.me,
+            inherited: self.inherited.clone(),
+            _actor: PhantomData,
+        }
+    }
+}
+
+fn inject<T: DeserializeOwned>(
+    node: &Node,
+    inherited: &Provided,
+    key: &str,
+) -> Result<Option<T>, Error> {
+    let Some(value) = inherited.get(key) else {
+        return Ok(None);
+    };
+    if value.type_name != type_name::<T>() {
+        return Err(Error::TypeMismatch {
+            key: key.to_owned(),
+            provided: value.type_name.clone(),
+            requested: type_name::<T>().to_owned(),
+        });
+    }
+    codec::decode(node, &value.bytes)
+        .map(Some)
+        .map_err(|e| Error::Decode(format!("`{key}`: {e}")))
 }

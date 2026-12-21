@@ -51,7 +51,7 @@ impl<A> ActorRef<A> {
 
 impl<A: Actor> ActorRef<A> {
     /// Subscribes to the actor's events from outside any actor. Inside an
-    /// actor, use `ctx.on_event` instead, which maps events into messages.
+    /// actor, use `ctx.on_event` instead, which turns events into messages.
     pub fn subscribe(&self) -> Events<A> {
         Events::new(self.node.clone(), self.addr)
     }
