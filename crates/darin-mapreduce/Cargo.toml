@@ -11,4 +11,4 @@ postcard = { version = "1", features = ["alloc"] }
 serde.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio.workspace = true

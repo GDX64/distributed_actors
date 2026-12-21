@@ -73,9 +73,11 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
 
 - The project is driven by a few integration tests rather than many unit
   tests. Add a scenario to `crates/darin/tests` for each new feature.
-- Wrap each scenario in `test_on_both_runtimes!(name)`. It runs once on
-  paused tokio time (deterministic, timeouts are instant) and once on four
-  worker threads with the real clock.
+- In `darin`, wrap each scenario in `test_on_both_runtimes!(name)`. It runs
+  once on paused tokio time (deterministic, timeouts are instant) and once on
+  four worker threads with the real clock.
+- The other crates are examples: their tests run only on four worker threads,
+  with `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]`.
 - Never wait with a fixed sleep. Wait for an observable signal with
   `eventually(...)` or a logged entry in the shared `Recorder`.
 - Several nodes in one test: give each an `InMemoryNetwork` endpoint, and

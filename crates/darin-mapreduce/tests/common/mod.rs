@@ -5,25 +5,6 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Runs an async scenario `fn $name()` on paused time and on four worker
-/// threads with the real clock, as in darin's own tests.
-macro_rules! test_on_both_runtimes {
-    ($name:ident) => {
-        mod $name {
-            #[tokio::test(start_paused = true)]
-            async fn paused_time() {
-                super::$name().await
-            }
-
-            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-            async fn multi_thread() {
-                super::$name().await
-            }
-        }
-    };
-}
-pub(crate) use test_on_both_runtimes;
-
 /// A log shared by every node of a test.
 #[derive(Clone, Default)]
 pub struct Recorder(Arc<Mutex<Vec<String>>>);

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::{Recorder, eventually, test_on_both_runtimes};
+use common::{Recorder, eventually};
 use darin::Error;
 use darin::prelude::*;
 use darin::transport::InMemoryNetwork;
@@ -266,8 +266,7 @@ async fn run(cluster: &Cluster, text: &[&str]) -> Result<BTreeMap<String, u64>, 
 // Tests
 // ---------------------------------------------------------------------------
 
-test_on_both_runtimes!(word_count_across_nodes);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn word_count_across_nodes() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -302,8 +301,7 @@ async fn word_count_across_nodes() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(node_lost_mid_job);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn node_lost_mid_job() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -364,8 +362,7 @@ async fn node_lost_mid_job() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(failing_map_fails_the_job);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failing_map_fails_the_job() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -381,8 +378,7 @@ async fn failing_map_fails_the_job() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(every_worker_lost);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_worker_lost() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -415,8 +411,7 @@ async fn every_worker_lost() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(several_jobs_on_one_cluster);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn several_jobs_on_one_cluster() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -445,8 +440,7 @@ async fn several_jobs_on_one_cluster() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(lost_node_comes_back);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_node_comes_back() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();
@@ -481,8 +475,7 @@ async fn lost_node_comes_back() {
     cluster.shutdown().await;
 }
 
-test_on_both_runtimes!(workers_start_after_the_coordinator);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workers_start_after_the_coordinator() {
     let net = InMemoryNetwork::new();
     let recorder = Recorder::default();

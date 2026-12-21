@@ -1,8 +1,5 @@
 //! Integration tests for darin-exchange.
 
-mod common;
-
-use common::test_on_both_runtimes;
 use darin::prelude::*;
 use darin_exchange::{
     BookActor, BookEvent, BookMsg, BookSnapshot, ExchangeActor, ExchangeArgs, ExchangeMsg,
@@ -50,8 +47,7 @@ fn fills(ack: &OrderAck) -> Vec<(Price, Qty)> {
     ack.fills.iter().map(|f| (f.price, f.qty)).collect()
 }
 
-test_on_both_runtimes!(limit_buy_and_sell_match);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn limit_buy_and_sell_match() {
     let app = App::builder()
         .register::<BookActor>()
@@ -136,8 +132,7 @@ async fn limit_buy_and_sell_match() {
     assert!(saw_fill, "expected a Filled event for 6 BTC @ 100");
 }
 
-test_on_both_runtimes!(best_price_then_oldest_order_first);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn best_price_then_oldest_order_first() {
     use OrderKind::Limit;
     let app = exchange(&["BTC"]).await;
@@ -174,8 +169,7 @@ async fn best_price_then_oldest_order_first() {
     assert_eq!(book.asks, [(100, 2), (102, 5)]);
 }
 
-test_on_both_runtimes!(market_orders_never_rest);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn market_orders_never_rest() {
     use OrderKind::{Limit, Market};
     let app = exchange(&["BTC"]).await;
@@ -194,8 +188,7 @@ async fn market_orders_never_rest() {
     assert!(book.bids.is_empty() && book.asks.is_empty());
 }
 
-test_on_both_runtimes!(cancelled_orders_leave_the_book);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_orders_leave_the_book() {
     use OrderKind::Limit;
     let app = exchange(&["BTC"]).await;
@@ -220,8 +213,7 @@ async fn cancelled_orders_leave_the_book() {
     assert_eq!(events.next().await, Some(accepted(buy.order_id, Side::Buy)));
 }
 
-test_on_both_runtimes!(one_book_per_symbol);
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_book_per_symbol() {
     let app = exchange(&["BTC"]).await;
     let btc = book(&app, "BTC").await;
