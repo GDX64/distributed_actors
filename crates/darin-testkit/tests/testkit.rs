@@ -1,0 +1,108 @@
+//! Each thing the testkit can show about an actor.
+
+use darin::Error;
+use darin::prelude::*;
+use darin_testkit::{TestCtx, reply_to};
+use serde::{Deserialize, Serialize};
+
+/// Counts, and reports to another counter.
+struct Counter;
+
+#[derive(Serialize, Deserialize)]
+enum Msg {
+    Add(u64),
+    Get(ReplyTo<u64>),
+    ReportTo(ActorRef<Counter>),
+    /// Asks another counter for its total and adds it, in a task.
+    Pull(ActorRef<Counter>),
+    Pulled(Result<u64, Error>),
+    SpawnAndStop,
+}
+
+impl Actor for Counter {
+    const NAME: &'static str = "counter";
+    type Args = u64;
+    type Msg = Msg;
+    type Event = u64;
+    type State = u64;
+
+    async fn setup(_cx: &mut Setup<Self>, start: u64) -> Result<u64, Error> {
+        Ok(start)
+    }
+
+    fn handle(total: &mut u64, msg: Msg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+        match msg {
+            Msg::Add(n) => {
+                *total += n;
+                ctx.emit(*total);
+            }
+            Msg::Get(reply) => reply.send(*total),
+            Msg::ReportTo(other) => other.send(Msg::Add(*total)),
+            Msg::Pull(other) => {
+                ctx.spawn_task(async move { other.ask(Msg::Get).await }, Msg::Pulled)
+            }
+            Msg::Pulled(result) => *total += result?,
+            Msg::SpawnAndStop => {
+                ctx.spawn_child::<Counter>(0);
+                ctx.stop();
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn counter(start: u64) -> (TestCtx<Counter>, u64) {
+    let mut ctx = TestCtx::new();
+    let state = ctx.setup(start).await.expect("setup failed");
+    (ctx, state)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replies_and_events() {
+    let (mut ctx, mut total) = counter(1).await;
+
+    ctx.handle(&mut total, Msg::Add(2)).unwrap();
+    ctx.handle(&mut total, Msg::Add(3)).unwrap();
+    assert_eq!(ctx.emitted().await, [3, 6]);
+    assert!(ctx.emitted().await.is_empty(), "each event is seen once");
+
+    let (reply, answer) = reply_to();
+    ctx.handle(&mut total, Msg::Get(reply)).unwrap();
+    assert_eq!(answer.recv().await, Ok(6));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_to_other_actors() {
+    let (mut ctx, mut total) = counter(5).await;
+    let (other, mut sent) = ctx.probe::<Counter>();
+    assert!(sent.drain().await.is_empty());
+
+    ctx.handle(&mut total, Msg::ReportTo(other)).unwrap();
+    assert!(matches!(sent.drain().await[..], [Msg::Add(5)]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tasks_that_ask_another_actor() {
+    let (mut ctx, mut total) = counter(1).await;
+    let (other, mut asked) = ctx.probe::<Counter>();
+
+    ctx.handle(&mut total, Msg::Pull(other)).unwrap();
+    let Some(Msg::Get(reply)) = asked.next().await else {
+        panic!("expected to be asked for the total");
+    };
+    reply.send(41);
+
+    let msg = ctx.next_task_message().await.expect("the task ends");
+    ctx.handle(&mut total, msg).unwrap();
+    assert_eq!(total, 42);
+    assert!(ctx.next_task_message().await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn children_and_stopping() {
+    let (mut ctx, mut total) = counter(0).await;
+    assert_eq!((ctx.child_count(), ctx.stop_requested()), (0, false));
+
+    ctx.handle(&mut total, Msg::SpawnAndStop).unwrap();
+    assert_eq!((ctx.child_count(), ctx.stop_requested()), (1, true));
+}

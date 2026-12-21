@@ -1,0 +1,13 @@
+[package]
+name = "darin-testkit"
+description = "Unit test darin actors without running them"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+darin = { path = "../darin" }
+
+[dev-dependencies]
+serde.workspace = true
+tokio.workspace = true

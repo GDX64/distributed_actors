@@ -26,6 +26,7 @@ mod error;
 mod events;
 mod frame;
 mod ids;
+pub mod internals_for_tests_only;
 mod node;
 mod runtime;
 pub mod transport;

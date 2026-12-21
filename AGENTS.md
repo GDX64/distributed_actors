@@ -12,6 +12,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   a user would. `Job` trait and `Jobs` registry; non-generic `Coordinator`
   and `Worker` actors that move encoded data and look jobs up by name;
   tests in `tests/word_count.rs`, a runnable `examples/word_count.rs`.
+- `crates/darin-testkit`: `TestCtx`, to unit test an actor's `setup` and
+  `handle` with no running actor. Built on `internals_for_tests_only`.
 - `crates/darin/src`:
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
@@ -25,6 +27,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   - `transport/`: the `Transport` trait and `InMemoryNetwork`
   - `app.rs`: `App::builder()`, `mount`, `start`
   - `error.rs`: `darin::Error`
+  - `internals_for_tests_only.rs`: public, unstable helpers to call `handle`
+    directly in a unit test (`context`, `reply_to`)
 - `crates/darin/tests`: integration tests, with shared helpers in `common/`.
 
 ## Commands

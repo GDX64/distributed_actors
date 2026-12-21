@@ -158,7 +158,7 @@ pub struct ReplyTo<T> {
 }
 
 impl<T> ReplyTo<T> {
-    fn new(node: Node, to: ReplyAddr) -> Self {
+    pub(crate) fn new(node: Node, to: ReplyAddr) -> Self {
         Self {
             to,
             node,

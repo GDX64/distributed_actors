@@ -73,6 +73,16 @@ name = "darin-s3"
 version = "0.1.0"
 dependencies = [
  "darin",
+ "darin-testkit",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "darin-testkit"
+version = "0.1.0"
+dependencies = [
+ "darin",
  "serde",
  "tokio",
 ]

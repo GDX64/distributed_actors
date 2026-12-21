@@ -10,4 +10,5 @@ darin = { path = "../darin" }
 serde.workspace = true
 
 [dev-dependencies]
+darin-testkit = { path = "../darin-testkit" }
 tokio.workspace = true
