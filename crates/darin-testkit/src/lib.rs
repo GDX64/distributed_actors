@@ -12,12 +12,13 @@
 //!
 //! No other actor runs: children are counted but never started (the log says
 //! they could not be spawned), and a [`probe`](TestCtx::probe) stands in for
-//! an actor to talk to.
+//! an actor to talk to. To talk to the children the actor spawns, fake them
+//! with [`fake_children`](TestCtx::fake_children).
 
 use darin::internals_for_tests_only as internals;
 use darin::{Actor, ActorRef, Ctx, Error};
 
-pub use internals::{Mailbox, Reply, reply_to};
+pub use internals::{Fake, Fakes, Mailbox, Reply, reply_to};
 
 /// An actor's context, for a test to run the actor with.
 pub struct TestCtx<A: Actor> {
@@ -51,6 +52,18 @@ impl<A: Actor> TestCtx<A> {
     /// A ref to give the actor, and the messages it sends to it.
     pub fn probe<B: Actor>(&self) -> (ActorRef<B>, Mailbox<B::Msg>) {
         internals::mailbox(&self.ctx)
+    }
+
+    /// Fakes every child of type `B` spawned from now on, on any node, so
+    /// the test can read what it is sent and say when it stops.
+    pub fn fake_children<B: Actor>(&mut self) -> Fakes<B> {
+        internals::fake_children(&mut self.ctx)
+    }
+
+    /// The message the actor's `on_exit` makes for the next fake that
+    /// [exited](Fake::exit), ready to pass to [`handle`](Self::handle).
+    pub fn next_exit_message(&mut self) -> Option<A::Msg> {
+        internals::next_exit_message(&mut self.ctx)
     }
 
     /// Waits for a task of the actor to end and returns its message, ready

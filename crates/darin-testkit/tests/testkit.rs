@@ -1,7 +1,7 @@
 //! Each thing the testkit can show about an actor.
 
-use darin::Error;
 use darin::prelude::*;
+use darin::{Error, ExitReason};
 use darin_testkit::{TestCtx, reply_to};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,9 @@ enum Msg {
     Pull(ActorRef<Counter>),
     Pulled(Result<u64, Error>),
     SpawnAndStop,
+    /// Spawns a child on a node, watches it and sends it a number.
+    Delegate(NodeId, u64),
+    ChildGone(ExitReason),
 }
 
 impl Actor for Counter {
@@ -45,6 +48,14 @@ impl Actor for Counter {
             Msg::SpawnAndStop => {
                 ctx.spawn_child::<Counter>(0);
                 ctx.stop();
+            }
+            Msg::Delegate(node, n) => {
+                let child = ctx.spawn_child_on::<Counter>(node, 0);
+                ctx.on_exit(&child, Msg::ChildGone);
+                child.send(Msg::Add(n));
+            }
+            Msg::ChildGone(reason) => {
+                ctx.emit(u64::from(reason == ExitReason::NodeLost));
             }
         }
         Ok(())
@@ -105,4 +116,26 @@ async fn children_and_stopping() {
 
     ctx.handle(&mut total, Msg::SpawnAndStop).unwrap();
     assert_eq!((ctx.child_count(), ctx.stop_requested()), (1, true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fake_children() {
+    let (mut ctx, mut total) = counter(0).await;
+    let mut spawned = ctx.fake_children::<Counter>();
+
+    // One on this node and one on another.
+    for (node, n) in [(NodeId(1), 7), (NodeId(2), 8)] {
+        ctx.handle(&mut total, Msg::Delegate(node, n)).unwrap();
+    }
+    let [mut here, mut there] = spawned.take();
+    assert_eq!((here.node(), there.node()), (NodeId(1), NodeId(2)));
+    assert!(matches!(here.next().await, Some(Msg::Add(7))));
+    assert!(matches!(there.drain().await[..], [Msg::Add(8)]));
+
+    assert!(ctx.next_exit_message().is_none());
+    there.exit(ExitReason::NodeLost);
+    let msg = ctx.next_exit_message().expect("the child is watched");
+    ctx.handle(&mut total, msg).unwrap();
+    assert_eq!(ctx.emitted().await, [1]);
+    assert_eq!(ctx.child_count(), 1);
 }

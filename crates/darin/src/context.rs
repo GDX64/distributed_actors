@@ -15,6 +15,7 @@ use crate::codec::{self, DecodeError};
 use crate::error::Error;
 use crate::frame::{Frame, Provided, ProvidedValue, Subscription, SubscriptionKind};
 use crate::ids::{ActorAddr, NodeId, SubscriptionId};
+use crate::internals_for_tests_only::TestHooks;
 use crate::node::Node;
 
 /// The context `setup` receives. The same hooks are available in `handle`.
@@ -63,6 +64,8 @@ pub struct Ctx<A: Actor> {
     unstarted: Vec<ActorAddr>,
     pub(crate) cleanups: Vec<Box<dyn FnOnce() + Send>>,
     pub(crate) stop_requested: bool,
+    /// Set by a test, to fake children. `None` in a running actor.
+    pub(crate) test_hooks: Option<Box<TestHooks>>,
     /// What the ancestors provided. Read by `inject`.
     inherited: Arc<Provided>,
     /// What this actor provides to its descendants, on top of `inherited`.
@@ -92,6 +95,7 @@ impl<A: Actor> Ctx<A> {
             unstarted: Vec::new(),
             cleanups: Vec::new(),
             stop_requested: false,
+            test_hooks: None,
             inherited: Arc::new(inherited),
             provided: Provided::new(),
         }
@@ -159,6 +163,12 @@ impl<A: Actor> Ctx<A> {
     /// reached, `on_exit` reports [`ExitReason::NodeLost`].
     pub fn spawn_child_on<C: Actor>(&mut self, host: NodeId, args: C::Args) -> ActorRef<C> {
         let child = self.node.new_actor_addr(host);
+        if let Some(hooks) = &self.test_hooks
+            && hooks.fake(C::NAME, &self.node, child)
+        {
+            self.children.insert(child);
+            return ActorRef::new(self.node.clone(), child);
+        }
         self.node.send(
             child.node,
             &Frame::Spawn {

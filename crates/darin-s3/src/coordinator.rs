@@ -213,30 +213,24 @@ async fn read(replicas: Vec<ActorRef<Storage>>, key: Key, reply: ReplyTo<Option<
 
 #[cfg(test)]
 mod tests {
-    use darin_testkit::{Mailbox, TestCtx, reply_to};
+    use darin::ExitReason;
+    use darin_testkit::{Fake, TestCtx, reply_to};
 
     use super::*;
 
-    /// A coordinator whose replicas are probes, on nodes 2, 3 and 4, so the
-    /// test reads what each one is sent and answers for it.
-    fn coordinator() -> (
-        TestCtx<Coordinator>,
-        CoordinatorState,
-        [Mailbox<StorageMsg>; 3],
-    ) {
-        let ctx = TestCtx::<Coordinator>::new();
-        let mut live = Replicas::new();
-        let sent = [2, 3, 4].map(|id| {
-            let (storage, sent) = ctx.probe::<Storage>();
-            live.insert(NodeId(id), storage);
-            sent
-        });
-        let state = CoordinatorState {
-            live,
-            quorum: 2,
-            keys: BTreeSet::new(),
-        };
-        (ctx, state, sent)
+    fn args(nodes: &[u64], replicas: usize) -> CoordinatorArgs {
+        CoordinatorArgs {
+            storage_nodes: nodes.iter().copied().map(NodeId).collect(),
+            replicas,
+        }
+    }
+
+    /// A coordinator set up with three fake replicas, on nodes 2, 3 and 4.
+    async fn coordinator() -> (TestCtx<Coordinator>, CoordinatorState, [Fake<Storage>; 3]) {
+        let mut ctx = TestCtx::<Coordinator>::new();
+        let mut spawned = ctx.fake_children::<Storage>();
+        let state = ctx.setup(args(&[2, 3, 4], 3)).await.expect("setup failed");
+        (ctx, state, spawned.take())
     }
 
     fn put(reply: ReplyTo<()>) -> CoordinatorMsg {
@@ -248,7 +242,7 @@ mod tests {
     }
 
     /// The `ReplyTo` of the put a replica was sent, after checking the object.
-    async fn expect_put(sent: &mut Mailbox<StorageMsg>) -> ReplyTo<()> {
+    async fn expect_put(sent: &mut Fake<Storage>) -> ReplyTo<()> {
         match sent.next().await {
             Some(StorageMsg::Put { key, data, reply }) => {
                 assert_eq!((key.as_str(), data.as_slice()), ("a", &b"one"[..]));
@@ -258,7 +252,7 @@ mod tests {
         }
     }
 
-    async fn expect_get(sent: &mut Mailbox<StorageMsg>) -> ReplyTo<Option<Data>> {
+    async fn expect_get(sent: &mut Fake<Storage>) -> ReplyTo<Option<Data>> {
         match sent.next().await {
             Some(StorageMsg::Get { reply, .. }) => reply,
             other => panic!("expected a get, got {other:?}"),
@@ -277,18 +271,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn setup_spawns_one_storage_actor_per_copy() {
         let mut ctx = TestCtx::<Coordinator>::new();
-        let args = CoordinatorArgs {
-            storage_nodes: [2, 3, 4, 5].map(NodeId).to_vec(),
-            replicas: 3,
-        };
-        let state = ctx.setup(args).await.expect("setup failed");
+        let mut spawned = ctx.fake_children::<Storage>();
+        ctx.setup(args(&[2, 3, 4, 5], 3))
+            .await
+            .expect("setup failed");
 
-        assert_eq!(ctx.child_count(), 3);
-        assert_eq!(
-            state.live.keys().copied().collect::<Vec<_>>(),
-            [2, 3, 4].map(NodeId)
-        );
-        assert_eq!(state.quorum, 2);
+        let replicas: [_; 3] = spawned.take();
+        assert_eq!(replicas.map(|r| r.node()), [2, 3, 4].map(NodeId));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -306,7 +295,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_put_succeeds_once_two_replicas_acknowledge() {
-        let (mut ctx, mut state, mut sent) = coordinator();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
         let (reply, stored) = reply_to();
         ctx.handle(&mut state, put(reply)).unwrap();
 
@@ -322,7 +311,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_put_fails_with_only_one_acknowledgement() {
-        let (mut ctx, mut state, mut sent) = coordinator();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
         let (reply, stored) = reply_to();
         ctx.handle(&mut state, put(reply)).unwrap();
 
@@ -336,7 +325,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_delete_reports_an_object_any_replica_had() {
-        let (mut ctx, mut state, mut sent) = coordinator();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
         let (reply, existed) = reply_to();
         let delete = CoordinatorMsg::Delete {
             key: "a".into(),
@@ -356,7 +345,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_get_tries_the_next_replica() {
-        let (mut ctx, mut state, mut sent) = coordinator();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
         let (reply, data) = reply_to();
         let get = CoordinatorMsg::Get {
             key: "a".into(),
@@ -374,7 +363,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_get_no_replica_answers_is_an_error() {
-        let (mut ctx, mut state, mut sent) = coordinator();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
         let (reply, data) = reply_to();
         let get = CoordinatorMsg::Get {
             key: "a".into(),
@@ -391,9 +380,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_replica_that_is_down_is_left_out() {
-        let (mut ctx, mut state, mut sent) = coordinator();
-        ctx.handle(&mut state, CoordinatorMsg::ReplicaDown(NodeId(2)))
-            .unwrap();
+        let (mut ctx, mut state, mut sent) = coordinator().await;
+        let [down, second, third] = &mut sent;
+        down.exit(ExitReason::NodeLost);
+        let msg = ctx.next_exit_message().expect("replicas are watched");
+        ctx.handle(&mut state, msg).unwrap();
         assert_eq!(
             live_nodes(&mut ctx, &mut state).await,
             [NodeId(3), NodeId(4)]
@@ -401,7 +392,6 @@ mod tests {
 
         let (reply, stored) = reply_to();
         ctx.handle(&mut state, put(reply)).unwrap();
-        let [down, second, third] = &mut sent;
         expect_put(second).await.send(());
         expect_put(third).await.send(());
 
