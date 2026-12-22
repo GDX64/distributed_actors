@@ -40,16 +40,22 @@ pub struct StorageState {
 }
 
 impl StorageState {
-    pub fn put(&mut self, _key: Key, _data: Data) {
-        todo!()
+    pub fn empty() -> Self {
+        return StorageState {
+            objects: BTreeMap::new(),
+        };
     }
 
-    pub fn get(&self, _key: &str) -> Option<Data> {
-        todo!()
+    pub fn put(&mut self, key: Key, data: Data) {
+        self.objects.insert(key, data);
     }
 
-    pub fn delete(&mut self, _key: &str) -> bool {
-        todo!()
+    pub fn get(&self, key: &str) -> Option<Data> {
+        return self.objects.get(key).cloned();
+    }
+
+    pub fn delete(&mut self, key: &str) -> bool {
+        self.objects.remove(key).is_some()
     }
 
     pub fn list(&self, _prefix: &str) -> Vec<Key> {
@@ -68,15 +74,30 @@ impl Actor for Storage {
     type State = StorageState;
 
     async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<StorageState, Error> {
-        todo!()
+        return Ok(StorageState::empty());
     }
 
     fn handle(
-        _state: &mut StorageState,
-        _msg: StorageMsg,
+        state: &mut StorageState,
+        msg: StorageMsg,
         _ctx: &mut Ctx<Self>,
     ) -> Result<(), Error> {
-        todo!()
+        match msg {
+            StorageMsg::Get { key, reply } => {
+                reply.send(state.get(&key));
+                return Ok(());
+            }
+            StorageMsg::Put { key, data, reply } => {
+                state.put(key, data);
+                reply.send(());
+                return Ok(());
+            }
+            StorageMsg::Delete { key, reply } => {
+                reply.send(state.delete(&key));
+                return Ok(());
+            }
+            _ => return Err(Error::custom("Not implemented")),
+        }
     }
 }
 
