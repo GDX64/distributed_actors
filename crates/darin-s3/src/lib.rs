@@ -1,6 +1,6 @@
-//! A small replicated object store on darin actors. So far there is one
-//! storage actor and no replication: `tests/store.rs` says how the whole
-//! store should behave.
+//! A small replicated object store on darin actors. So far replication is
+//! basic: writes need a majority of the copies, and lost copies are not made
+//! again. `tests/store.rs` says how the whole store should behave.
 
 mod coordinator;
 mod storage;

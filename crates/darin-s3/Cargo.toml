@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 darin = { path = "../darin" }
 serde.workspace = true
+futures-util = "0.3"
+tokio.workspace = true
 
 [dev-dependencies]
 darin-testkit = { path = "../darin-testkit" }

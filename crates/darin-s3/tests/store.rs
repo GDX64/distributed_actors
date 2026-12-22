@@ -116,6 +116,33 @@ async fn read(store: &ActorRef<Coordinator>, key: &str) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_copies_survive_losing_one_node() {
+    let cluster = cluster(3, 3).await;
+    let store = &cluster.store;
+    put(store, "a", b"one".to_vec()).await.unwrap();
+    assert_eq!(
+        cluster.holders("a").await,
+        [NodeId(2), NodeId(3), NodeId(4)]
+    );
+
+    // Node 2 is the one reads ask first.
+    cluster.lose(NodeId(2));
+    assert_eq!(read(store, "a").await, Some(b"one".to_vec()));
+    cluster.wait_for_nodes(&[NodeId(3), NodeId(4)]).await;
+
+    // Two of three is still a majority.
+    put(store, "a", b"two".to_vec()).await.unwrap();
+    assert_eq!(read(store, "a").await, Some(b"two".to_vec()));
+    assert!(delete(store, "a").await.unwrap());
+    assert_eq!(read(store, "a").await, None);
+
+    // One of three is not.
+    cluster.lose(NodeId(3));
+    cluster.wait_for_nodes(&[NodeId(4)]).await;
+    assert!(put(store, "b", b"new".to_vec()).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn put_get_overwrite_delete() {
     let cluster = cluster(1, 1).await;
     let store = &cluster.store;
@@ -173,7 +200,7 @@ async fn put_get_overwrite_delete() {
 // async fn reads_survive_losing_a_node() {
 //     let cluster = cluster(3, 2).await;
 //     put(&cluster.store, "a", b"one".to_vec()).await.unwrap();
-
+//
 //     // Read at once, whether or not the store has noticed the loss.
 //     for node in cluster.holders("a").await.into_iter().take(1) {
 //         cluster.lose(node);
@@ -246,47 +273,47 @@ async fn put_get_overwrite_delete() {
 //     assert_eq!(list(&cluster.store, "").await.unwrap(), ["a"]);
 // }
 
-// #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// async fn concurrent_puts_leave_every_copy_the_same() {
-//     let cluster = cluster(3, 3).await;
-//     let writers: Vec<_> = (0..20u8)
-//         .map(|i| {
-//             let store = cluster.store.clone();
-//             tokio::spawn(async move { put(&store, "a", vec![i]).await })
-//         })
-//         .collect();
-//     for writer in writers {
-//         writer.await.unwrap().unwrap();
-//     }
-//     let winner = read(&cluster.store, "a").await.expect("a was written");
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_puts_leave_every_copy_the_same() {
+    let cluster = cluster(3, 3).await;
+    let writers: Vec<_> = (0..20u8)
+        .map(|i| {
+            let store = cluster.store.clone();
+            tokio::spawn(async move { put(&store, "a", vec![i]).await })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap().unwrap();
+    }
+    let winner = read(&cluster.store, "a").await.expect("a was written");
 
-//     // Read from each copy in turn, by losing the others one at a time.
-//     for node in [NodeId(2), NodeId(3)] {
-//         cluster.lose(node);
-//         assert_eq!(read(&cluster.store, "a").await.as_ref(), Some(&winner));
-//     }
-// }
+    // Read from each copy in turn, by losing the others one at a time.
+    for node in [NodeId(2), NodeId(3)] {
+        cluster.lose(node);
+        assert_eq!(read(&cluster.store, "a").await.as_ref(), Some(&winner));
+    }
+}
 
-// #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// async fn impossible_settings_are_refused() {
-//     for replicas in [0, 3] {
-//         let result = App::builder()
-//             .s3()
-//             .mount::<Coordinator>(CoordinatorArgs {
-//                 storage_nodes: vec![NodeId(2), NodeId(3)],
-//                 replicas,
-//             })
-//             .await;
-//         assert!(
-//             matches!(
-//                 &result,
-//                 Err(Error::RootFailed(reason)) if matches!(**reason, ExitReason::Failed(_))
-//             ),
-//             "replicas = {replicas}"
-//         );
-//         drop(result);
-//     }
-// }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn impossible_settings_are_refused() {
+    for replicas in [0, 3] {
+        let result = App::builder()
+            .s3()
+            .mount::<Coordinator>(CoordinatorArgs {
+                storage_nodes: vec![NodeId(2), NodeId(3)],
+                replicas,
+            })
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Err(Error::RootFailed(reason)) if matches!(**reason, ExitReason::Failed(_))
+            ),
+            "replicas = {replicas}"
+        );
+        drop(result);
+    }
+}
 
 // #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 // async fn shutting_down_stops_the_store() {
