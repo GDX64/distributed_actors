@@ -1,7 +1,8 @@
 # Roadmap
 
-Notes from a review of the library on 2026-12-22, at commit `7184fea`.
-Nothing here has been fixed yet.
+Notes from a review of the library on 2026-12-22, first made at commit
+`7184fea` and checked again at `4cba5bf`. Every item below was still present.
+The review did not cover the other crates.
 
 ## Bugs, reproduced
 
@@ -11,7 +12,9 @@ Nothing here has been fixed yet.
   Possible fix: remove only the exit handler that fired.
 - [ ] **A busy actor starves its own tasks and timers.** The `select!` in
   `runtime.rs` is `biased` toward the inbox, so task results wait until the
-  inbox is empty. With a flooded inbox, a 10 ms timer arrived after 10.6 s.
+  inbox is empty. With a flooded inbox, a 10 ms timer arrived after about
+  10 s. This includes `on_event` handlers that await something, which run as
+  tasks.
   Possible fix: drop `biased`, so the inbox and tasks take turns at random.
 - [ ] **Asking a child from `setup` always times out.** Children start only
   after `setup` returns. The docs on `spawn_child` say messages are queued,
@@ -19,18 +22,21 @@ Nothing here has been fixed yet.
 - [ ] **A `ReplyTo` forwarded to a dead actor gives `Timeout`** instead of a
   quick `ActorNotFound`. A forward is a plain `send`, so the node doesn't
   know a reply depends on it.
+- [ ] **Cancelled asks leak.** The pending entry is removed on reply, timeout
+  or lost peer, but not when the `ask` future is dropped. 100 cancelled asks
+  left 100 entries.
+  Possible fix: a guard that removes the entry on drop.
+- [ ] **Event handlers pile up.** When a watched actor stops, `ctx.on_event`
+  subscribers without an `on_exit` aren't told, so they keep the handler for
+  as long as they live: 100 stopped children left 100 handlers. An actor
+  also has no way to unsubscribe. (`ActorRef::subscribe`, for code outside
+  actors, does clean up.)
+- [ ] **`NodeHandle::stop` breaks the shutdown order.** Parents don't wait for
+  children: a parent ran its cleanup before its child's. `stop` also returns
+  before any cleanup has finished.
 
 ## Found by reading, not reproduced
 
-- [ ] **Cancelled asks leak.** The pending entry is removed on reply, timeout
-  or lost peer, but not when the `ask` future is dropped.
-  Possible fix: a guard that removes the entry on drop.
-- [ ] **Event subscriptions pile up.** When a watched actor stops, `on_event`
-  subscribers without an `on_exit` aren't told, so they keep the handler for
-  as long as they live. There is also no way to unsubscribe.
-- [ ] **`NodeHandle::stop` breaks the shutdown order.** Parents don't wait for
-  children, so their cleanups can run at the same time. It also returns
-  before any cleanup has finished.
 - [ ] **Mixed builds are fragile.** `inject` compares `type_name` strings,
   which Rust doesn't guarantee to be stable across compiler versions, and
   frames carry no protocol version. This matters once nodes run different
