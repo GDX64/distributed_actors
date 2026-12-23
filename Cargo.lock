@@ -69,6 +69,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "darin-replication"
+version = "0.1.0"
+dependencies = [
+ "darin",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "darin-s3"
 version = "0.1.0"
 dependencies = [
