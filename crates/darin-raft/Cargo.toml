@@ -1,0 +1,17 @@
+[package]
+name = "darin-raft"
+description = "State machines replicated with Raft for darin actors"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+darin = { path = "../darin" }
+postcard = { version = "1", features = ["alloc"] }
+# The version raft uses, to encode its messages.
+protobuf = "2.28"
+# `prost-codec` would need `protoc` to build.
+raft = { version = "0.7", default-features = false, features = ["protobuf-codec"] }
+serde.workspace = true
+slog = "2"
+tokio.workspace = true

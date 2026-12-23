@@ -15,6 +15,10 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 - `crates/darin-replication`: a key-value map replicated on every node with
   no coordinator, used through the `use_replication` hook. Every node
   registers `ReplicatorActor`; tests in `tests/replication.rs`.
+- `crates/darin-raft`: a user-written `StateMachine` kept identical on a
+  fixed set of nodes with raft-rs, used through the `use_raft` hook. Every
+  node registers `RaftActor<M>` and gives a `RaftStorage`; only
+  `MemoryStorage` exists. Tests in `tests/raft.rs`.
 - `crates/darin-testkit`: `TestCtx`, to unit test an actor's `setup` and
   `handle` with no running actor. Built on `internals_for_tests_only`.
 - `crates/darin/src`:
