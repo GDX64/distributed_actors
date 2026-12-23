@@ -8,11 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::JOBS;
 use crate::job::{Bucket, Bytes, ErasedJob, Jobs};
 
-/// Runs map and reduce tasks, one at a time, for any job set up on its
-/// node, and serves its map output to reducers. Spawned by the
-/// [`Coordinator`](crate::Coordinator), one per worker node.
-pub struct Worker;
-
 /// The worker's protocol. `Map`, `Reduce` and `Forget` come from the
 /// coordinator, `Fetch` from reducers. `job` is a run of a job, numbered by
 /// the coordinator; `name` is the job's [`Job::NAME`](crate::Job::NAME).
@@ -90,7 +85,10 @@ pub enum ReduceFailure {
     Failed(Error),
 }
 
-pub struct WorkerState {
+/// Runs map and reduce tasks, one at a time, for any job set up on its
+/// node, and serves its map output to reducers. Spawned by the
+/// [`Coordinator`](crate::Coordinator), one per worker node.
+pub struct Worker {
     jobs: Jobs,
     /// Map output by (job, task), one bucket per partition.
     outputs: HashMap<(u64, usize), Vec<Bucket>>,
@@ -98,7 +96,7 @@ pub struct WorkerState {
     forgotten_below: u64,
 }
 
-impl WorkerState {
+impl Worker {
     fn job(&self, name: &str, ctx: &Ctx<Worker>) -> Result<Arc<dyn ErasedJob>, Error> {
         self.jobs.get(name).ok_or_else(|| {
             Error::custom(format!(
@@ -114,20 +112,19 @@ impl Actor for Worker {
     type Args = ();
     type Msg = WorkerMsg;
     type Event = WorkerEvent;
-    type State = WorkerState;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<WorkerState, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         let jobs = cx
             .resource::<Jobs>(JOBS)?
             .ok_or_else(|| Error::missing(JOBS))?;
-        Ok(WorkerState {
+        Ok(Worker {
             jobs,
             outputs: HashMap::new(),
             forgotten_below: 0,
         })
     }
 
-    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Map {
                 job,
@@ -135,7 +132,7 @@ impl Actor for Worker {
                 task,
                 input,
                 partitions,
-            } => match state.job(&name, ctx) {
+            } => match self.job(&name, ctx) {
                 Ok(runner) => ctx.spawn_task(runner.map(input, partitions), move |result| {
                     WorkerMsg::Mapped { job, task, result }
                 }),
@@ -143,8 +140,8 @@ impl Actor for Worker {
             },
             WorkerMsg::Mapped { job, task, result } => match result {
                 Ok(buckets) => {
-                    if job >= state.forgotten_below {
-                        state.outputs.insert((job, task), buckets);
+                    if job >= self.forgotten_below {
+                        self.outputs.insert((job, task), buckets);
                     }
                     ctx.emit(WorkerEvent::MapDone { job, task });
                 }
@@ -155,7 +152,7 @@ impl Actor for Worker {
                 name,
                 partition,
                 sources,
-            } => match state.job(&name, ctx) {
+            } => match self.job(&name, ctx) {
                 Ok(runner) => ctx.spawn_task(
                     reduce_partition(runner, job, partition, sources),
                     move |result| WorkerMsg::Reduced {
@@ -192,15 +189,14 @@ impl Actor for Worker {
                 partition,
                 reply,
             } => reply.send(
-                state
-                    .outputs
+                self.outputs
                     .get(&(job, task))
                     .and_then(|buckets| buckets.get(partition))
                     .cloned(),
             ),
             WorkerMsg::Forget { job } => {
-                state.forgotten_below = state.forgotten_below.max(job + 1);
-                state.outputs.retain(|(j, _), _| *j > job);
+                self.forgotten_below = self.forgotten_below.max(job + 1);
+                self.outputs.retain(|(j, _), _| *j > job);
             }
         }
         Ok(())

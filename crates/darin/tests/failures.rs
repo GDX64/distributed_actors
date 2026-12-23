@@ -30,13 +30,12 @@ impl Actor for Fragile {
     type Args = ();
     type Msg = FragileMsg;
     type Event = ();
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Fragile)
     }
 
-    fn handle(_state: &mut (), msg: FragileMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: FragileMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             FragileMsg::Panic => panic!("fragile was told to panic"),
             FragileMsg::Fail => Err(Error::custom("fragile was told to fail")),
@@ -52,13 +51,12 @@ impl Actor for Unregistered {
     type Args = ();
     type Msg = ();
     type Event = ();
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Unregistered)
     }
 
-    fn handle(_state: &mut (), _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -71,14 +69,14 @@ impl Actor for Picky {
     type Args = ();
     type Msg = ();
     type Event = ();
-    type State = String;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<String, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         cx.resource::<String>("license")?
-            .ok_or_else(|| Error::missing("license"))
+            .ok_or_else(|| Error::missing("license"))?;
+        Ok(Picky)
     }
 
-    fn handle(_state: &mut String, _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -86,8 +84,6 @@ impl Actor for Picky {
 // ---------------------------------------------------------------------------
 // Supervisor: records why each child exited.
 // ---------------------------------------------------------------------------
-
-struct Supervisor;
 
 #[derive(Serialize, Deserialize)]
 enum SupervisorMsg {
@@ -104,7 +100,7 @@ enum SupervisorMsg {
 }
 
 #[derive(Default)]
-struct SupervisorState {
+struct Supervisor {
     fragile: HashMap<String, ActorRef<Fragile>>,
     exits: HashMap<String, ExitReason>,
     held: Vec<ReplyTo<u32>>,
@@ -115,17 +111,12 @@ impl Actor for Supervisor {
     type Args = ();
     type Msg = SupervisorMsg;
     type Event = ();
-    type State = SupervisorState;
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<SupervisorState, Error> {
-        Ok(SupervisorState::default())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Supervisor::default())
     }
 
-    fn handle(
-        state: &mut SupervisorState,
-        msg: SupervisorMsg,
-        ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: SupervisorMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             SupervisorMsg::SpawnUnregistered => {
                 let child = ctx.spawn_child::<Unregistered>(());
@@ -143,19 +134,19 @@ impl Actor for Supervisor {
                 let child = ctx.spawn_child::<Fragile>(());
                 let exited = name.clone();
                 ctx.on_exit(&child, move |reason| SupervisorMsg::Exited(exited, reason));
-                state.fragile.insert(name, child);
+                self.fragile.insert(name, child);
             }
             SupervisorMsg::Tell(name, msg) => {
-                if let Some(fragile) = state.fragile.get(&name) {
+                if let Some(fragile) = self.fragile.get(&name) {
                     fragile.send(msg);
                 }
             }
             SupervisorMsg::Exited(name, reason) => {
-                state.exits.insert(name, reason);
+                self.exits.insert(name, reason);
             }
-            SupervisorMsg::ExitReasons(reply) => reply.send(state.exits.clone()),
+            SupervisorMsg::ExitReasons(reply) => reply.send(self.exits.clone()),
             SupervisorMsg::Ignore(_reply) => {}
-            SupervisorMsg::Hold(reply) => state.held.push(reply),
+            SupervisorMsg::Hold(reply) => self.held.push(reply),
         }
         Ok(())
     }
@@ -297,13 +288,12 @@ impl Actor for Careless {
     type Args = ();
     type Msg = CarelessMsg;
     type Event = ();
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Careless)
     }
 
-    fn handle(_state: &mut (), msg: CarelessMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: CarelessMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             CarelessMsg::SpawnUnregistered => {
                 ctx.spawn_child::<Unregistered>(());

@@ -4,9 +4,9 @@
 //!
 //! ```ignore
 //! let mut ctx = TestCtx::<Counter>::new();
-//! let mut state = ctx.setup(()).await?;
+//! let mut counter = ctx.setup(()).await?;
 //! let (reply, answer) = reply_to();
-//! ctx.handle(&mut state, Msg::Get(reply))?;
+//! ctx.handle(&mut counter, Msg::Get(reply))?;
 //! assert_eq!(answer.recv().await, Ok(0));
 //! ```
 //!
@@ -34,14 +34,14 @@ impl<A: Actor> TestCtx<A> {
         Self { ctx, events }
     }
 
-    /// Runs the actor's `setup`.
-    pub async fn setup(&mut self, args: A::Args) -> Result<A::State, Error> {
+    /// Runs the actor's `setup`, which creates the actor.
+    pub async fn setup(&mut self, args: A::Args) -> Result<A, Error> {
         A::setup(&mut self.ctx, args).await
     }
 
     /// Runs the actor's `handle` for one message.
-    pub fn handle(&mut self, state: &mut A::State, msg: A::Msg) -> Result<(), Error> {
-        A::handle(state, msg, &mut self.ctx)
+    pub fn handle(&mut self, actor: &mut A, msg: A::Msg) -> Result<(), Error> {
+        actor.handle(msg, &mut self.ctx)
     }
 
     /// The events emitted since the last call, in order.

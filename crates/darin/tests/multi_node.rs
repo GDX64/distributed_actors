@@ -35,8 +35,6 @@ struct NodeName(&'static str);
 // Worker
 // ---------------------------------------------------------------------------
 
-struct Worker;
-
 #[derive(Serialize, Deserialize)]
 struct WorkerArgs {
     id: u32,
@@ -54,7 +52,7 @@ enum WorkerEvent {
     Done(u64),
 }
 
-struct WorkerState {
+struct Worker {
     node_name: &'static str,
 }
 
@@ -63,9 +61,8 @@ impl Actor for Worker {
     type Args = WorkerArgs;
     type Msg = WorkerMsg;
     type Event = WorkerEvent;
-    type State = WorkerState;
 
-    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<WorkerState, Error> {
+    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         let node_name = cx
             .resource::<NodeName>("node_name")?
@@ -76,14 +73,14 @@ impl Actor for Worker {
         recorder.log(format!("worker {id} started on {node_name}"));
         cx.on_cleanup(move || recorder.log(format!("worker {id} cleanup")));
 
-        Ok(WorkerState { node_name })
+        Ok(Worker { node_name })
     }
 
-    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Square(n) => ctx.spawn_task(async move { n * n }, WorkerMsg::Computed),
             WorkerMsg::Computed(value) => ctx.emit(WorkerEvent::Done(value)),
-            WorkerMsg::WhereAmI(reply) => reply.send(state.node_name.to_owned()),
+            WorkerMsg::WhereAmI(reply) => reply.send(self.node_name.to_owned()),
         }
         Ok(())
     }
@@ -92,8 +89,6 @@ impl Actor for Worker {
 // ---------------------------------------------------------------------------
 // Pool: root actor on node A, spawning its workers on another node.
 // ---------------------------------------------------------------------------
-
-struct Pool;
 
 #[derive(Serialize, Deserialize)]
 struct PoolArgs {
@@ -111,7 +106,7 @@ enum PoolMsg {
     Exits(ReplyTo<Vec<(u32, ExitReason)>>),
 }
 
-struct PoolState {
+struct Pool {
     worker_node: NodeId,
     workers: HashMap<u32, ActorRef<Worker>>,
     results: Vec<u64>,
@@ -123,13 +118,12 @@ impl Actor for Pool {
     type Args = PoolArgs;
     type Msg = PoolMsg;
     type Event = ();
-    type State = PoolState;
 
-    async fn setup(cx: &mut Setup<Self>, args: PoolArgs) -> Result<PoolState, Error> {
+    async fn setup(cx: &mut Setup<Self>, args: PoolArgs) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         cx.on_cleanup(move || recorder.log("pool cleanup"));
 
-        Ok(PoolState {
+        Ok(Pool {
             worker_node: args.worker_node,
             workers: HashMap::new(),
             results: Vec::new(),
@@ -137,29 +131,29 @@ impl Actor for Pool {
         })
     }
 
-    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             PoolMsg::AddWorker(id) => {
-                let worker = ctx.spawn_child_on::<Worker>(state.worker_node, WorkerArgs { id });
+                let worker = ctx.spawn_child_on::<Worker>(self.worker_node, WorkerArgs { id });
                 ctx.on_event(&worker, move |e, _| async move {
                     Some(PoolMsg::FromWorker(id, e))
                 });
                 ctx.on_exit(&worker, move |reason| PoolMsg::WorkerExited(id, reason));
-                state.workers.insert(id, worker);
+                self.workers.insert(id, worker);
             }
             PoolMsg::Square { worker, n } => {
-                if let Some(worker) = state.workers.get(&worker) {
+                if let Some(worker) = self.workers.get(&worker) {
                     worker.send(WorkerMsg::Square(n));
                 }
             }
-            PoolMsg::FromWorker(_id, WorkerEvent::Done(value)) => state.results.push(value),
+            PoolMsg::FromWorker(_id, WorkerEvent::Done(value)) => self.results.push(value),
             PoolMsg::WorkerExited(id, reason) => {
-                state.workers.remove(&id);
-                state.exits.push((id, reason));
+                self.workers.remove(&id);
+                self.exits.push((id, reason));
             }
-            PoolMsg::Results(reply) => reply.send(state.results.clone()),
-            PoolMsg::Worker(id, reply) => reply.send(state.workers.get(&id).cloned()),
-            PoolMsg::Exits(reply) => reply.send(state.exits.clone()),
+            PoolMsg::Results(reply) => reply.send(self.results.clone()),
+            PoolMsg::Worker(id, reply) => reply.send(self.workers.get(&id).cloned()),
+            PoolMsg::Exits(reply) => reply.send(self.exits.clone()),
         }
         Ok(())
     }

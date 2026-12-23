@@ -55,13 +55,12 @@ impl Actor for Source {
     type Args = ();
     type Msg = SourceMsg;
     type Event = SourceEvent;
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Source)
     }
 
-    fn handle(_state: &mut (), msg: SourceMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: SourceMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             SourceMsg::Emit(event) => ctx.emit(event),
             SourceMsg::Finish => ctx.stop(),
@@ -86,13 +85,12 @@ impl Actor for Squarer {
     type Args = ();
     type Msg = SquarerMsg;
     type Event = ();
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Squarer)
     }
 
-    fn handle(_state: &mut (), msg: SquarerMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: SquarerMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             SquarerMsg::Square(n, reply) => reply.send(n * n),
         }
@@ -104,8 +102,6 @@ impl Actor for Squarer {
 // Listener: the root, listening to the source's events.
 // ---------------------------------------------------------------------------
 
-struct Listener;
-
 #[derive(Serialize, Deserialize)]
 enum ListenerMsg {
     Emit(SourceEvent),
@@ -116,7 +112,7 @@ enum ListenerMsg {
     Log(ReplyTo<Vec<String>>),
 }
 
-struct ListenerState {
+struct Listener {
     source: ActorRef<Source>,
     log: Vec<String>,
 }
@@ -126,9 +122,8 @@ impl Actor for Listener {
     type Args = ();
     type Msg = ListenerMsg;
     type Event = ();
-    type State = ListenerState;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<ListenerState, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         cx.on_cleanup(move || recorder.log("listener cleanup"));
 
@@ -161,24 +156,20 @@ impl Actor for Listener {
         });
         cx.on_exit(&source, ListenerMsg::SourceExited);
 
-        Ok(ListenerState {
+        Ok(Listener {
             source,
             log: Vec::new(),
         })
     }
 
-    fn handle(
-        state: &mut ListenerState,
-        msg: ListenerMsg,
-        _ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: ListenerMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            ListenerMsg::Emit(event) => state.source.send(SourceMsg::Emit(event)),
-            ListenerMsg::FinishSource => state.source.send(SourceMsg::Finish),
-            ListenerMsg::Seen(n) => state.log.push(format!("seen {n}")),
-            ListenerMsg::Squared(n) => state.log.push(format!("squared {n}")),
-            ListenerMsg::SourceExited(reason) => state.log.push(format!("exited {reason:?}")),
-            ListenerMsg::Log(reply) => reply.send(state.log.clone()),
+            ListenerMsg::Emit(event) => self.source.send(SourceMsg::Emit(event)),
+            ListenerMsg::FinishSource => self.source.send(SourceMsg::Finish),
+            ListenerMsg::Seen(n) => self.log.push(format!("seen {n}")),
+            ListenerMsg::Squared(n) => self.log.push(format!("squared {n}")),
+            ListenerMsg::SourceExited(reason) => self.log.push(format!("exited {reason:?}")),
+            ListenerMsg::Log(reply) => reply.send(self.log.clone()),
         }
         Ok(())
     }

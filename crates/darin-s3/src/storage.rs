@@ -35,13 +35,13 @@ pub enum StorageMsg {
 }
 
 #[derive(Default)]
-pub struct StorageState {
+pub struct Storage {
     pub objects: BTreeMap<Key, Data>,
 }
 
-impl StorageState {
+impl Storage {
     pub fn empty() -> Self {
-        return StorageState {
+        return Storage {
             objects: BTreeMap::new(),
         };
     }
@@ -63,37 +63,30 @@ impl StorageState {
     }
 }
 
-pub struct Storage;
-
 impl Actor for Storage {
     const NAME: &'static str = "darin_s3.storage";
 
     type Args = ();
     type Msg = StorageMsg;
     type Event = ();
-    type State = StorageState;
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<StorageState, Error> {
-        return Ok(StorageState::empty());
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        return Ok(Storage::empty());
     }
 
-    fn handle(
-        state: &mut StorageState,
-        msg: StorageMsg,
-        _ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: StorageMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             StorageMsg::Get { key, reply } => {
-                reply.send(state.get(&key));
+                reply.send(self.get(&key));
                 return Ok(());
             }
             StorageMsg::Put { key, data, reply } => {
-                state.put(key, data);
+                self.put(key, data);
                 reply.send(());
                 return Ok(());
             }
             StorageMsg::Delete { key, reply } => {
-                reply.send(state.delete(&key));
+                reply.send(self.delete(&key));
                 return Ok(());
             }
             _ => return Err(Error::custom("Not implemented")),
@@ -110,7 +103,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn gets_back_what_was_put() {
         let mut ctx = TestCtx::<Storage>::new();
-        let mut state = ctx.setup(()).await.expect("setup failed");
+        let mut storage = ctx.setup(()).await.expect("setup failed");
 
         let (reply, stored) = reply_to();
         let put = StorageMsg::Put {
@@ -118,7 +111,7 @@ mod tests {
             data: b"one".to_vec(),
             reply,
         };
-        ctx.handle(&mut state, put).expect("put failed");
+        ctx.handle(&mut storage, put).expect("put failed");
         assert_eq!(stored.recv().await, Ok(()));
 
         let (reply, data) = reply_to();
@@ -126,7 +119,7 @@ mod tests {
             key: "a".into(),
             reply,
         };
-        ctx.handle(&mut state, get).expect("get failed");
+        ctx.handle(&mut storage, get).expect("get failed");
         assert_eq!(data.recv().await, Ok(Some(b"one".to_vec())));
     }
 }

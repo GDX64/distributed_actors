@@ -19,10 +19,6 @@ const NODE_A: NodeId = NodeId(1);
 const NODE_B: NodeId = NodeId(2);
 const USERS: &str = "users";
 
-/// Found by the key it is given, or not at all without one. The root of each
-/// node has the key "users" and watches for others with it.
-struct Member;
-
 #[derive(Serialize, Deserialize)]
 enum MemberMsg {
     Found(NodeId),
@@ -36,7 +32,9 @@ enum MemberMsg {
     Spawn(Option<String>),
 }
 
-struct MemberState {
+/// Found by the key it is given, or not at all without one. The root of each
+/// node has the key "users" and watches for others with it.
+struct Member {
     key: Option<String>,
     log: Vec<String>,
 }
@@ -46,29 +44,28 @@ impl Actor for Member {
     type Args = Option<String>;
     type Msg = MemberMsg;
     type Event = ();
-    type State = MemberState;
 
-    fn discovery_key(state: &MemberState) -> Option<String> {
-        state.key.clone()
+    fn discovery_key(&self) -> Option<String> {
+        self.key.clone()
     }
 
-    async fn setup(cx: &mut Setup<Self>, key: Option<String>) -> Result<MemberState, Error> {
+    async fn setup(cx: &mut Setup<Self>, key: Option<String>) -> Result<Self, Error> {
         cx.on_discover::<Member>(USERS, |change| match change {
             Discovery::Found(member) => MemberMsg::Found(member.addr().node),
             Discovery::Lost(member) => MemberMsg::Lost(member.addr().node),
         });
-        Ok(MemberState {
+        Ok(Member {
             key,
             log: Vec::new(),
         })
     }
 
-    fn handle(state: &mut MemberState, msg: MemberMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: MemberMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            MemberMsg::Found(node) => state.log.push(format!("found {}", node.0)),
-            MemberMsg::Lost(node) => state.log.push(format!("lost {}", node.0)),
+            MemberMsg::Found(node) => self.log.push(format!("found {}", node.0)),
+            MemberMsg::Lost(node) => self.log.push(format!("lost {}", node.0)),
             MemberMsg::Members(key, reply) => reply.send(ctx.discover::<Member>(&key)),
-            MemberMsg::Log(reply) => reply.send(state.log.clone()),
+            MemberMsg::Log(reply) => reply.send(self.log.clone()),
             MemberMsg::Where(reply) => reply.send(ctx.node_id()),
             MemberMsg::Spawn(key) => {
                 ctx.spawn_child::<Member>(key);

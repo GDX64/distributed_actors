@@ -102,7 +102,7 @@ pub enum BookEvent {
     },
 }
 
-pub struct BookState {
+pub struct BookActor {
     pub symbol: String,
     pub next_order_id: OrderId,
     pub next_trade_id: TradeId,
@@ -111,7 +111,7 @@ pub struct BookState {
     pub asks: BTreeMap<Price, VecDeque<RestingOrder>>,
 }
 
-impl BookState {
+impl BookActor {
     /// Matches an order, then rests what is left of it if it has a limit.
     fn place(&mut self, order: NewOrder) -> OrderAck {
         self.next_order_id += 1;
@@ -217,18 +217,15 @@ impl BookState {
     }
 }
 
-pub struct BookActor;
-
 impl Actor for BookActor {
     const NAME: &'static str = "book";
 
     type Args = BookArgs;
     type Msg = BookMsg;
     type Event = BookEvent;
-    type State = BookState;
 
-    async fn setup(_cx: &mut Setup<Self>, args: BookArgs) -> Result<BookState, Error> {
-        Ok(BookState {
+    async fn setup(_cx: &mut Setup<Self>, args: BookArgs) -> Result<Self, Error> {
+        Ok(BookActor {
             symbol: args.symbol,
             next_order_id: 0,
             next_trade_id: 0,
@@ -237,7 +234,7 @@ impl Actor for BookActor {
         })
     }
 
-    fn handle(state: &mut BookState, msg: BookMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: BookMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             BookMsg::Place { order, reply } => {
                 let (side, qty) = (order.side, order.qty);
@@ -245,7 +242,7 @@ impl Actor for BookActor {
                     OrderKind::Limit(price) => Some(price),
                     OrderKind::Market => None,
                 };
-                let ack = state.place(order);
+                let ack = self.place(order);
                 ctx.emit(BookEvent::Accepted {
                     order_id: ack.order_id,
                     side,
@@ -262,13 +259,13 @@ impl Actor for BookActor {
                 reply.send(ack);
             }
             BookMsg::Cancel { order_id, reply } => {
-                let cancelled = state.cancel(order_id);
+                let cancelled = self.cancel(order_id);
                 if cancelled {
                     ctx.emit(BookEvent::Cancelled { order_id });
                 }
                 reply.send(cancelled);
             }
-            BookMsg::Snapshot { depth, reply } => reply.send(state.snapshot(depth)),
+            BookMsg::Snapshot { depth, reply } => reply.send(self.snapshot(depth)),
         }
         Ok(())
     }

@@ -58,14 +58,13 @@ impl Actor for Helper {
     type Args = ();
     type Msg = ();
     type Event = ();
-    type State = ();
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         use_pool(cx)?.send(PoolMsg::Report(report(cx, "helper")?));
-        Ok(())
+        Ok(Helper)
     }
 
-    fn handle(_state: &mut (), _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -81,19 +80,18 @@ impl Actor for Worker {
     type Args = ();
     type Msg = ();
     type Event = ();
-    type State = ();
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         // Overrides the greeting for its own subtree only: the worker itself
         // still sees the pool's.
         cx.provide("greeting", "from worker".to_owned());
         use_pool(cx)?.send(PoolMsg::Report(report(cx, "worker")?));
 
         cx.spawn_child_on::<Helper>(NODE_A, ());
-        Ok(())
+        Ok(Worker)
     }
 
-    fn handle(_state: &mut (), _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, _msg: (), _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -102,7 +100,9 @@ impl Actor for Worker {
 // Pool: the root, on node A.
 // ---------------------------------------------------------------------------
 
-struct Pool;
+struct Pool {
+    reports: Vec<Report>,
+}
 
 #[derive(Serialize, Deserialize)]
 enum PoolMsg {
@@ -115,19 +115,20 @@ impl Actor for Pool {
     type Args = ();
     type Msg = PoolMsg;
     type Event = ();
-    type State = Vec<Report>;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Vec<Report>, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         cx.provide("pool", cx.myself());
         cx.provide("greeting", "from pool".to_owned());
         cx.spawn_child_on::<Worker>(NODE_B, ());
-        Ok(Vec::new())
+        Ok(Pool {
+            reports: Vec::new(),
+        })
     }
 
-    fn handle(reports: &mut Vec<Report>, msg: PoolMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: PoolMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            PoolMsg::Report(report) => reports.push(report),
-            PoolMsg::Reports(reply) => reply.send(reports.clone()),
+            PoolMsg::Report(report) => self.reports.push(report),
+            PoolMsg::Reports(reply) => reply.send(self.reports.clone()),
         }
         Ok(())
     }

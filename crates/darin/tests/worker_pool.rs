@@ -34,8 +34,6 @@ impl Drop for DropGuard {
 // Worker: squares numbers in a background task and reports with an event.
 // ---------------------------------------------------------------------------
 
-struct Worker;
-
 #[derive(Serialize, Deserialize)]
 struct WorkerArgs {
     id: u32,
@@ -54,7 +52,7 @@ enum WorkerEvent {
     Done(u64),
 }
 
-struct WorkerState {
+struct Worker {
     id: u32,
     recorder: Recorder,
 }
@@ -64,9 +62,8 @@ impl Actor for Worker {
     type Args = WorkerArgs;
     type Msg = WorkerMsg;
     type Event = WorkerEvent;
-    type State = WorkerState;
 
-    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<WorkerState, Error> {
+    async fn setup(cx: &mut Setup<Self>, args: WorkerArgs) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         let id = args.id;
 
@@ -74,10 +71,10 @@ impl Actor for Worker {
         let on_stop = recorder.clone();
         cx.on_cleanup(move || on_stop.log(format!("worker {id} cleanup")));
 
-        Ok(WorkerState { id, recorder })
+        Ok(Worker { id, recorder })
     }
 
-    fn handle(state: &mut WorkerState, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Square(n) => {
                 ctx.spawn_task(
@@ -90,9 +87,9 @@ impl Actor for Worker {
             }
             WorkerMsg::Hang => {
                 let guard = DropGuard(
-                    state.recorder.clone(),
-                    format!("worker {} task dropped", state.id),
-                    state.id,
+                    self.recorder.clone(),
+                    format!("worker {} task dropped", self.id),
+                    self.id,
                 );
                 ctx.spawn_task(
                     async move {
@@ -113,8 +110,6 @@ impl Actor for Worker {
 // Pool: the root actor. Spawns workers dynamically and collects results.
 // ---------------------------------------------------------------------------
 
-struct Pool;
-
 #[derive(Serialize, Deserialize)]
 struct PoolArgs;
 
@@ -130,7 +125,7 @@ enum PoolMsg {
     WorkerCount(ReplyTo<usize>),
 }
 
-struct PoolState {
+struct Pool {
     workers: HashMap<u32, ActorRef<Worker>>,
     results: Vec<u64>,
 }
@@ -140,19 +135,18 @@ impl Actor for Pool {
     type Args = PoolArgs;
     type Msg = PoolMsg;
     type Event = ();
-    type State = PoolState;
 
-    async fn setup(cx: &mut Setup<Self>, _args: PoolArgs) -> Result<PoolState, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: PoolArgs) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         cx.on_cleanup(move || recorder.log("pool cleanup"));
 
-        Ok(PoolState {
+        Ok(Pool {
             workers: HashMap::new(),
             results: Vec::new(),
         })
     }
 
-    fn handle(state: &mut PoolState, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: PoolMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             PoolMsg::AddWorker(id) => {
                 let worker = ctx.spawn_child::<Worker>(WorkerArgs { id });
@@ -160,29 +154,29 @@ impl Actor for Pool {
                     Some(PoolMsg::FromWorker(id, e))
                 });
                 ctx.on_exit(&worker, move |_reason| PoolMsg::WorkerExited(id));
-                state.workers.insert(id, worker);
+                self.workers.insert(id, worker);
             }
             PoolMsg::StopWorker(id) => {
-                if let Some(worker) = state.workers.get(&id) {
+                if let Some(worker) = self.workers.get(&id) {
                     worker.stop();
                 }
             }
             PoolMsg::Square { worker, n } => {
-                if let Some(worker) = state.workers.get(&worker) {
+                if let Some(worker) = self.workers.get(&worker) {
                     worker.send(WorkerMsg::Square(n));
                 }
             }
             PoolMsg::HangAll => {
-                for worker in state.workers.values() {
+                for worker in self.workers.values() {
                     worker.send(WorkerMsg::Hang);
                 }
             }
-            PoolMsg::FromWorker(_id, WorkerEvent::Done(value)) => state.results.push(value),
+            PoolMsg::FromWorker(_id, WorkerEvent::Done(value)) => self.results.push(value),
             PoolMsg::WorkerExited(id) => {
-                state.workers.remove(&id);
+                self.workers.remove(&id);
             }
-            PoolMsg::Results(reply) => reply.send(state.results.clone()),
-            PoolMsg::WorkerCount(reply) => reply.send(state.workers.len()),
+            PoolMsg::Results(reply) => reply.send(self.results.clone()),
+            PoolMsg::WorkerCount(reply) => reply.send(self.workers.len()),
         }
         Ok(())
     }

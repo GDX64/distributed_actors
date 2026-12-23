@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::context::{Ctx, Setup};
 use crate::error::Error;
 
-/// An actor type. Implement it on a marker type that is never created:
-/// the runtime owns the actor's `State` and passes it to `handle`.
-pub trait Actor: Sized + 'static {
+/// An actor. Implement it on the type that holds the actor's data: `setup`
+/// creates the value, and the runtime owns it and passes it to `handle`.
+pub trait Actor: Sized + Send + 'static {
     /// Stable name the actor type is registered under on every node.
     const NAME: &'static str;
 
@@ -18,34 +18,31 @@ pub trait Actor: Sized + 'static {
     type Msg: Serialize + DeserializeOwned + Send + 'static;
     /// Events the actor emits to its subscribers.
     type Event: Serialize + DeserializeOwned + Send + 'static;
-    /// State owned by the runtime and passed to `handle`.
-    type State: Send + 'static;
-
     /// The key this actor can be found by from any node, with
     /// [`Ctx::discover`] and [`Ctx::on_discover`], or `None`, the default,
     /// to not be found. Actors of one type can share a key or not.
     ///
     /// Read once, when `setup` succeeds. The actor is found from then until
     /// it starts to stop.
-    fn discovery_key(_state: &Self::State) -> Option<String> {
+    fn discovery_key(&self) -> Option<String> {
         None
     }
 
     /// Runs once before any message is handled. Registers hooks on `cx` and
-    /// returns the initial state. An error stops the actor with
+    /// returns the actor. An error stops the actor with
     /// [`ExitReason::Failed`] before it handles anything.
     fn setup(
         cx: &mut Setup<Self>,
         args: Self::Args,
-    ) -> impl Future<Output = Result<Self::State, Error>> + Send;
+    ) -> impl Future<Output = Result<Self, Error>> + Send;
 
-    /// Handles one message. The only place where state changes. Async work
+    /// Handles one message. The only place where the actor changes. Async work
     /// goes in `ctx.spawn_task`, whose result comes back as a message. An
     /// error stops the actor with [`ExitReason::Failed`].
-    fn handle(state: &mut Self::State, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error>;
+    fn handle(&mut self, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error>;
 
     /// Called during shutdown, after the cleanup hooks.
-    fn stopped(_state: &mut Self::State) {}
+    fn stopped(&mut self) {}
 }
 
 /// Why an actor stopped.

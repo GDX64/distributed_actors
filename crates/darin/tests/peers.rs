@@ -34,13 +34,12 @@ impl Actor for Echo {
     type Args = ();
     type Msg = EchoMsg;
     type Event = ();
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Echo)
     }
 
-    fn handle(_state: &mut (), msg: EchoMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: EchoMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             EchoMsg::Ping(reply) => reply.send(ctx.node_id()),
         }
@@ -51,8 +50,6 @@ impl Actor for Echo {
 // ---------------------------------------------------------------------------
 // Watcher: keeps an Echo child on `host` whenever that node is up.
 // ---------------------------------------------------------------------------
-
-struct Watcher;
 
 #[derive(Serialize, Deserialize)]
 enum WatcherMsg {
@@ -65,7 +62,7 @@ enum WatcherMsg {
     SpawnWatcher(ReplyTo<ActorRef<Watcher>>),
 }
 
-struct WatcherState {
+struct Watcher {
     host: NodeId,
     child: Option<ActorRef<Echo>>,
     log: Vec<String>,
@@ -76,11 +73,10 @@ impl Actor for Watcher {
     type Args = NodeId;
     type Msg = WatcherMsg;
     type Event = ();
-    type State = WatcherState;
 
-    async fn setup(cx: &mut Setup<Self>, host: NodeId) -> Result<WatcherState, Error> {
+    async fn setup(cx: &mut Setup<Self>, host: NodeId) -> Result<Self, Error> {
         cx.on_peer(WatcherMsg::Peer);
-        let mut state = WatcherState {
+        let mut state = Watcher {
             host,
             child: None,
             log: Vec::new(),
@@ -92,29 +88,29 @@ impl Actor for Watcher {
         Ok(state)
     }
 
-    fn handle(state: &mut WatcherState, msg: WatcherMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: WatcherMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WatcherMsg::Peer(change) => {
-                state.log.push(format!("{change:?}"));
+                self.log.push(format!("{change:?}"));
                 // Up can also come for a host peers() already listed.
-                if change == PeerChange::Up(state.host) && state.child.is_none() {
-                    spawn_echo(state, ctx);
+                if change == PeerChange::Up(self.host) && self.child.is_none() {
+                    spawn_echo(self, ctx);
                 }
             }
             WatcherMsg::ChildExited(reason) => {
-                state.log.push(format!("child exited: {reason:?}"));
-                state.child = None;
+                self.log.push(format!("child exited: {reason:?}"));
+                self.child = None;
             }
-            WatcherMsg::Log(reply) => reply.send(state.log.clone()),
-            WatcherMsg::Child(reply) => reply.send(state.child.clone()),
+            WatcherMsg::Log(reply) => reply.send(self.log.clone()),
+            WatcherMsg::Child(reply) => reply.send(self.child.clone()),
             WatcherMsg::Peers(reply) => reply.send(ctx.peers()),
-            WatcherMsg::SpawnWatcher(reply) => reply.send(ctx.spawn_child::<Watcher>(state.host)),
+            WatcherMsg::SpawnWatcher(reply) => reply.send(ctx.spawn_child::<Watcher>(self.host)),
         }
         Ok(())
     }
 }
 
-fn spawn_echo(state: &mut WatcherState, ctx: &mut Ctx<Watcher>) {
+fn spawn_echo(state: &mut Watcher, ctx: &mut Ctx<Watcher>) {
     let child = ctx.spawn_child_on::<Echo>(state.host, ());
     ctx.on_exit(&child, WatcherMsg::ChildExited);
     state.child = Some(child);

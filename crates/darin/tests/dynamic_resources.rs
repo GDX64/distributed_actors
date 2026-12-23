@@ -14,7 +14,9 @@ use darin::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// The singleton: counts the hits from everyone.
-struct Counter;
+struct Counter {
+    hits: u32,
+}
 
 #[derive(Serialize, Deserialize)]
 enum CounterMsg {
@@ -26,25 +28,26 @@ impl Actor for Counter {
     type Args = ();
     type Msg = CounterMsg;
     type Event = ();
-    type State = u32;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<u32, Error> {
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
         let recorder = use_recorder(cx)?;
         recorder.log("counter started");
         cx.on_cleanup(move || recorder.log("counter stopped"));
-        Ok(0)
+        Ok(Counter { hits: 0 })
     }
 
-    fn handle(hits: &mut u32, msg: CounterMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: CounterMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         let CounterMsg::Hit(reply) = msg;
-        *hits += 1;
-        reply.send(*hits);
+        self.hits += 1;
+        reply.send(self.hits);
         Ok(())
     }
 }
 
 /// Gets hold of the singleton in `setup`.
-struct User;
+struct User {
+    counter: ActorRef<Counter>,
+}
 
 #[derive(Serialize, Deserialize)]
 enum UserMsg {
@@ -58,19 +61,15 @@ impl Actor for User {
     type Args = ();
     type Msg = UserMsg;
     type Event = ();
-    type State = ActorRef<Counter>;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<ActorRef<Counter>, Error> {
-        cx.resource_or_insert_with("counter", |node| node.spawn::<Counter>(()))
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        let counter = cx.resource_or_insert_with("counter", |node| node.spawn::<Counter>(()))?;
+        Ok(User { counter })
     }
 
-    fn handle(
-        counter: &mut ActorRef<Counter>,
-        msg: UserMsg,
-        ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: UserMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            UserMsg::Counter(reply) => reply.send(counter.clone()),
+            UserMsg::Counter(reply) => reply.send(self.counter.clone()),
             UserMsg::SpawnUser(reply) => reply.send(ctx.spawn_child::<User>(())),
             UserMsg::WrongType(reply) => {
                 reply.send(ctx.resource_or_insert_with("counter", |_| String::new()))

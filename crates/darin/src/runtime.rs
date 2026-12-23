@@ -31,13 +31,13 @@ pub(crate) async fn run_actor<A: Actor>(
         provided,
     } = spawned;
     let mut ctx = Ctx::<A>::new(node, me, parent, provided);
-    let mut state = None;
+    let mut this = None;
 
     let reason = match wait_for_start(&mut ctx, &mut inbox).await {
-        Ok(early) => run(&mut ctx, &mut state, args, early, &mut inbox).await,
+        Ok(early) => run(&mut ctx, &mut this, args, early, &mut inbox).await,
         Err(reason) => reason,
     };
-    shut_down::<A>(&mut ctx, state.as_mut(), &mut inbox, reason).await;
+    shut_down::<A>(&mut ctx, this.as_mut(), &mut inbox, reason).await;
 }
 
 /// Waits for the parent to start this actor. Returns the frames that arrived
@@ -72,7 +72,7 @@ enum Next<M> {
 
 async fn run<A: Actor>(
     ctx: &mut Ctx<A>,
-    state: &mut Option<A::State>,
+    this: &mut Option<A>,
     args: Vec<u8>,
     mut early: VecDeque<Frame>,
     inbox: &mut UnboundedReceiver<Frame>,
@@ -90,7 +90,7 @@ async fn run<A: Actor>(
     };
     // Children spawned by a failed setup are never started; shutdown stops them.
     match AssertUnwindSafe(A::setup(ctx, args)).catch_unwind().await {
-        Ok(Ok(initial)) => *state = Some(initial),
+        Ok(Ok(initial)) => *this = Some(initial),
         Ok(Err(error)) => return ExitReason::Failed(error),
         Err(panic) => return ExitReason::Panicked(panic_message(panic)),
     }
@@ -101,15 +101,15 @@ async fn run<A: Actor>(
     if ctx.stop_requested {
         return ExitReason::Stopped;
     }
-    let state = state.as_mut().expect("state was just set");
-    match catch_unwind(AssertUnwindSafe(|| A::discovery_key(state))) {
+    let this = this.as_mut().expect("setup just returned it");
+    match catch_unwind(AssertUnwindSafe(|| A::discovery_key(this))) {
         Ok(Some(key)) => ctx.node.publish(ctx.me, A::NAME, key),
         Ok(None) => {}
         Err(panic) => return ExitReason::Panicked(panic_message(panic)),
     }
 
     while let Some(frame) = early.pop_front() {
-        if let Some(reason) = on_frame(ctx, state, frame) {
+        if let Some(reason) = on_frame(ctx, this, frame) {
             return reason;
         }
     }
@@ -122,8 +122,8 @@ async fn run<A: Actor>(
         };
         let exit = match next {
             Next::Frame(None) => Some(ExitReason::Stopped),
-            Next::Frame(Some(frame)) => on_frame(ctx, state, frame),
-            Next::Task(Ok(Some(msg))) => dispatch(ctx, state, msg),
+            Next::Frame(Some(frame)) => on_frame(ctx, this, frame),
+            Next::Task(Ok(Some(msg))) => dispatch(ctx, this, msg),
             Next::Task(Ok(None)) => None,
             Next::Task(Err(error)) if error.is_panic() => {
                 Some(ExitReason::Panicked(panic_message(error.into_panic())))
@@ -137,11 +137,11 @@ async fn run<A: Actor>(
 }
 
 /// Handles one frame. Returns the exit reason if the actor must stop.
-fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> Option<ExitReason> {
+fn on_frame<A: Actor>(ctx: &mut Ctx<A>, this: &mut A, frame: Frame) -> Option<ExitReason> {
     match frame {
         Frame::Deliver { payload, reply, .. } => match codec::decode::<A::Msg>(&ctx.node, &payload)
         {
-            Ok(msg) => dispatch(ctx, state, msg),
+            Ok(msg) => dispatch(ctx, this, msg),
             Err(error) => {
                 eprintln!("darin: `{}` could not decode a message: {error}", A::NAME);
                 if let Some(reply) = reply {
@@ -154,7 +154,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             subscription,
             payload,
             ..
-        } => on_event(ctx, state, subscription, &payload),
+        } => on_event(ctx, this, subscription, &payload),
         Frame::Exited {
             from,
             subscription,
@@ -163,7 +163,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
         } => {
             let handler = ctx.exit_handlers.remove(&subscription);
             ctx.forget(from);
-            dispatch(ctx, state, handler?(reason))
+            dispatch(ctx, this, handler?(reason))
         }
         Frame::ChildExited { child, reason, .. } => {
             ctx.children.remove(&child);
@@ -190,20 +190,20 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
                 return Some(ExitReason::NodeLost);
             }
             for handler in ctx.lose_node(node) {
-                if let Some(reason) = dispatch(ctx, state, handler(ExitReason::NodeLost)) {
+                if let Some(reason) = dispatch(ctx, this, handler(ExitReason::NodeLost)) {
                     return Some(reason);
                 }
             }
-            dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Down(node)))
+            dispatch_all(ctx, this, ctx.peer_messages(PeerChange::Down(node)))
         }
-        Frame::PeerUp { node } => dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Up(node))),
+        Frame::PeerUp { node } => dispatch_all(ctx, this, ctx.peer_messages(PeerChange::Up(node))),
         Frame::Found {
             actor,
             type_name,
             key,
         } => {
             let msgs = ctx.discovery_messages((&type_name, &key), true, actor);
-            dispatch_all(ctx, state, msgs)
+            dispatch_all(ctx, this, msgs)
         }
         Frame::Lost {
             actor,
@@ -211,7 +211,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             key,
         } => {
             let msgs = ctx.discovery_messages((&type_name, &key), false, actor);
-            dispatch_all(ctx, state, msgs)
+            dispatch_all(ctx, this, msgs)
         }
         Frame::Stop { .. } => Some(ExitReason::Stopped),
         Frame::Start { .. }
@@ -227,7 +227,7 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
 /// becomes one of the actor's tasks.
 fn on_event<A: Actor>(
     ctx: &mut Ctx<A>,
-    state: &mut A::State,
+    this: &mut A,
     subscription: SubscriptionId,
     payload: &[u8],
 ) -> Option<ExitReason> {
@@ -245,7 +245,7 @@ fn on_event<A: Actor>(
             eprintln!("darin: `{}` could not decode an event: {error}", A::NAME);
             None
         }
-        Ok(Ok(Ok(Some(msg)))) => dispatch(ctx, state, msg),
+        Ok(Ok(Ok(Some(msg)))) => dispatch(ctx, this, msg),
         Ok(Ok(Ok(None))) => None,
         Ok(Ok(Err(work))) => {
             ctx.tasks.spawn(work);
@@ -255,17 +255,13 @@ fn on_event<A: Actor>(
 }
 
 /// Runs `handle` for each message in turn, until one stops the actor.
-fn dispatch_all<A: Actor>(
-    ctx: &mut Ctx<A>,
-    state: &mut A::State,
-    msgs: Vec<A::Msg>,
-) -> Option<ExitReason> {
-    msgs.into_iter().find_map(|msg| dispatch(ctx, state, msg))
+fn dispatch_all<A: Actor>(ctx: &mut Ctx<A>, this: &mut A, msgs: Vec<A::Msg>) -> Option<ExitReason> {
+    msgs.into_iter().find_map(|msg| dispatch(ctx, this, msg))
 }
 
 /// Runs `handle` for one message, then starts any children it spawned.
-fn dispatch<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, msg: A::Msg) -> Option<ExitReason> {
-    let result = catch_unwind(AssertUnwindSafe(|| A::handle(state, msg, ctx)));
+fn dispatch<A: Actor>(ctx: &mut Ctx<A>, this: &mut A, msg: A::Msg) -> Option<ExitReason> {
+    let result = catch_unwind(AssertUnwindSafe(|| A::handle(this, msg, ctx)));
     ctx.start_children();
     match result {
         Err(panic) => Some(ExitReason::Panicked(panic_message(panic))),
@@ -279,7 +275,7 @@ fn dispatch<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, msg: A::Msg) -> Op
 /// hooks, then notify exit subscribers and the parent.
 async fn shut_down<A: Actor>(
     ctx: &mut Ctx<A>,
-    state: Option<&mut A::State>,
+    this: Option<&mut A>,
     inbox: &mut UnboundedReceiver<Frame>,
     reason: ExitReason,
 ) {
@@ -313,8 +309,8 @@ async fn shut_down<A: Actor>(
             );
         }
     }
-    if let Some(state) = state
-        && let Err(panic) = catch_unwind(AssertUnwindSafe(|| A::stopped(state)))
+    if let Some(this) = this
+        && let Err(panic) = catch_unwind(AssertUnwindSafe(|| A::stopped(this)))
     {
         eprintln!(
             "darin: `{}::stopped` panicked: {}",

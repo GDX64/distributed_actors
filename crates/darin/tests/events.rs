@@ -37,13 +37,12 @@ impl Actor for Emitter {
     type Args = ();
     type Msg = EmitterMsg;
     type Event = u32;
-    type State = ();
 
-    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<(), Error> {
-        Ok(())
+    async fn setup(_cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        Ok(Emitter)
     }
 
-    fn handle(_state: &mut (), msg: EmitterMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: EmitterMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             EmitterMsg::Emit(n) => ctx.emit(n),
             EmitterMsg::Fail => return Err(Error::custom("told to fail")),
@@ -57,7 +56,9 @@ impl Actor for Emitter {
 // Host: root on node A, with an emitter child on node B.
 // ---------------------------------------------------------------------------
 
-struct Host;
+struct Host {
+    child: ActorRef<Emitter>,
+}
 
 #[derive(Serialize, Deserialize)]
 enum HostMsg {
@@ -69,19 +70,15 @@ impl Actor for Host {
     type Args = NodeId;
     type Msg = HostMsg;
     type Event = ();
-    type State = ActorRef<Emitter>;
 
-    async fn setup(cx: &mut Setup<Self>, node: NodeId) -> Result<ActorRef<Emitter>, Error> {
-        Ok(cx.spawn_child_on::<Emitter>(node, ()))
+    async fn setup(cx: &mut Setup<Self>, node: NodeId) -> Result<Self, Error> {
+        let child = cx.spawn_child_on::<Emitter>(node, ());
+        Ok(Host { child })
     }
 
-    fn handle(
-        child: &mut ActorRef<Emitter>,
-        msg: HostMsg,
-        _ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: HostMsg, _ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            HostMsg::Child(reply) => reply.send(child.clone()),
+            HostMsg::Child(reply) => reply.send(self.child.clone()),
         }
         Ok(())
     }

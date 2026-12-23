@@ -8,8 +8,8 @@ mod storage;
 use darin::prelude::*;
 use darin::{AppBuilder, Error};
 
-pub use coordinator::{Coordinator, CoordinatorArgs, CoordinatorMsg, CoordinatorState};
-pub use storage::{Data, Key, Storage, StorageMsg, StorageState};
+pub use coordinator::{Coordinator, CoordinatorArgs, CoordinatorMsg};
+pub use storage::{Data, Key, Storage, StorageMsg};
 
 /// Sets a node up to run the store, as its driver or as a storage node.
 pub trait AppBuilderExt {

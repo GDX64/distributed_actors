@@ -79,9 +79,7 @@ pub struct Entry {
 type Entries = BTreeMap<String, Entry>;
 
 /// One node's copy of a replicated map. Use it through [`use_replication`].
-pub struct ReplicatorActor {}
-
-pub struct ReplicatorActorState {
+pub struct ReplicatorActor {
     name: String,
     entries: Entries,
     /// The latest time of any write seen.
@@ -111,9 +109,8 @@ impl Actor for ReplicatorActor {
     type Args = String;
     type Event = ();
     type Msg = ReplicatorMessage;
-    type State = ReplicatorActorState;
 
-    async fn setup(cx: &mut Setup<Self>, args: Self::Args) -> Result<Self::State, Error> {
+    async fn setup(cx: &mut Setup<Self>, args: Self::Args) -> Result<Self, Error> {
         let name = format!("replicator_actor_{args}");
         // A replicator that was there already is not reported here. It finds
         // this one, and sends its copy.
@@ -121,48 +118,48 @@ impl Actor for ReplicatorActor {
             Discovery::Found(peer) => ReplicatorMessage::PeerFound(peer),
             Discovery::Lost(_) => ReplicatorMessage::PeerLost,
         });
-        Ok(ReplicatorActorState {
+        Ok(ReplicatorActor {
             name,
             entries: Entries::new(),
             clock: 0,
         })
     }
 
-    fn handle(state: &mut Self::State, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
+    fn handle(&mut self, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             ReplicatorMessage::Set { key, value } => {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |since| since.as_micros() as u64);
-                state.clock = now.max(state.clock + 1);
+                self.clock = now.max(self.clock + 1);
                 let stamp = Stamp {
-                    time: state.clock,
+                    time: self.clock,
                     node: ctx.node_id(),
                 };
                 let entry = Entry { value, stamp };
-                state.entries.insert(key.clone(), entry.clone());
-                for peer in peers(&state.name, ctx) {
+                self.entries.insert(key.clone(), entry.clone());
+                for peer in peers(&self.name, ctx) {
                     let write = Entries::from([(key.clone(), entry.clone())]);
                     peer.send(ReplicatorMessage::Merge(write));
                 }
             }
             ReplicatorMessage::Get { key, reply } => {
-                reply.send(state.entries.get(&key).map(|entry| entry.value.clone()));
+                reply.send(self.entries.get(&key).map(|entry| entry.value.clone()));
             }
             ReplicatorMessage::PeerFound(peer) => {
                 if peer.addr() != ctx.myself().addr() {
-                    peer.send(ReplicatorMessage::Merge(state.entries.clone()));
+                    peer.send(ReplicatorMessage::Merge(self.entries.clone()));
                 }
             }
             // Its copy is sent again when it is found again.
             ReplicatorMessage::PeerLost => {}
-            ReplicatorMessage::Merge(entries) => merge(state, entries),
+            ReplicatorMessage::Merge(entries) => merge(self, entries),
         }
         Ok(())
     }
 
-    fn discovery_key(state: &Self::State) -> Option<String> {
-        Some(state.name.clone())
+    fn discovery_key(&self) -> Option<String> {
+        Some(self.name.clone())
     }
 }
 
@@ -175,10 +172,10 @@ fn peers(name: &str, ctx: &Ctx<ReplicatorActor>) -> Vec<ActorRef<ReplicatorActor
 }
 
 /// Keeps the later write of each key.
-fn merge(state: &mut ReplicatorActorState, entries: Entries) {
+fn merge(replicator: &mut ReplicatorActor, entries: Entries) {
     for (key, theirs) in entries {
-        state.clock = state.clock.max(theirs.stamp.time);
-        match state.entries.entry(key) {
+        replicator.clock = replicator.clock.max(theirs.stamp.time);
+        match replicator.entries.entry(key) {
             btree_map::Entry::Vacant(ours) => {
                 ours.insert(theirs);
             }

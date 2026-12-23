@@ -10,7 +10,9 @@ use darin_replication::{Replicator, use_replication};
 use serde::{Deserialize, Serialize};
 
 /// An ordinary actor that uses replication.
-struct Users;
+struct Users {
+    replicator: Replicator,
+}
 
 #[derive(Serialize, Deserialize)]
 enum UsersMsg {
@@ -36,24 +38,23 @@ impl Actor for Users {
     type Args = ();
     type Msg = UsersMsg;
     type Event = ();
-    type State = Replicator;
 
-    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Replicator, Error> {
-        use_replication(cx, "my_state")
+    async fn setup(cx: &mut Setup<Self>, _args: ()) -> Result<Self, Error> {
+        let replicator = use_replication(cx, "my_state")?;
+        Ok(Users { replicator })
     }
 
-    fn handle(
-        replicator: &mut Replicator,
-        msg: UsersMsg,
-        ctx: &mut Ctx<Self>,
-    ) -> Result<(), Error> {
+    fn handle(&mut self, msg: UsersMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             UsersMsg::Set { key, value, reply } => {
-                replicator.set(&key, value);
+                self.replicator.set(&key, value);
                 reply.send(());
             }
             UsersMsg::Get { key, reply } => {
-                ctx.spawn_task(replicator.get(&key), |value| UsersMsg::Got { value, reply });
+                ctx.spawn_task(self.replicator.get(&key), |value| UsersMsg::Got {
+                    value,
+                    reply,
+                });
             }
             UsersMsg::Got { value, reply } => reply.send(value?),
         }
