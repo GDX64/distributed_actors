@@ -18,7 +18,10 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 - `crates/darin-raft`: a user-written `StateMachine` kept identical on a
   fixed set of nodes with raft-rs, used through the `use_raft` hook. Every
   node registers `RaftActor<M>` and gives a `RaftStorage`; only
-  `MemoryStorage` exists. Tests in `tests/raft.rs`.
+  `MemoryStorage` exists. The logic is in `replica.rs`, with no I/O, so that
+  `simulation.rs` can run it with random faults from a seed: after changing
+  it, run many seeds in release as described there. Tests of the real actors
+  are in `tests/raft.rs`.
 - `crates/darin-testkit`: `TestCtx`, to unit test an actor's `setup` and
   `handle` with no running actor. Built on `internals_for_tests_only`.
 - `crates/darin/src`:

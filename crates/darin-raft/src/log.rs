@@ -59,7 +59,7 @@ impl Log {
         }
         self.hard_state.term = state.term;
         self.hard_state.vote = state.vote;
-        self.hard_state.commit = state.commit;
+        self.hard_state.commit = state.commit.max(self.snapshot_index());
         Ok(())
     }
 

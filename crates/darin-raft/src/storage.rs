@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use darin::{Actor, AppBuilder, Ctx, Error};
+use darin::{Actor, ActorAddr, AppBuilder, Ctx, Error};
 
 const KEY: &str = "raft_storage";
 
@@ -15,16 +15,18 @@ const KEY: &str = "raft_storage";
 /// break the group's promises, by voting twice or by forgetting a command
 /// that others counted on it to have.
 ///
-/// Both methods may block: they run on a thread for blocking work. A `save`
-/// that is running when the node stops may still finish.
+/// Both methods may block: they run on a thread for blocking work.
 pub trait RaftStorage: Send + Sync + 'static {
-    /// What was saved for `group`, or `None` if nothing was.
-    fn load(&self, group: &str) -> Result<Option<Saved>, Error>;
+    /// What was saved for `group`, or `None` if nothing was. From then on
+    /// `owner` is the only one that can save the group: the last owner may
+    /// still be stopping, and must not write over what the new one saves.
+    fn load(&self, group: &str, owner: ActorAddr) -> Result<Option<Saved>, Error>;
 
     /// Saves all of `write` or none of it, and returns once it would survive
-    /// a crash. Called for one write of a group at a time. An error stops
-    /// the group on this node.
-    fn save(&self, group: &str, write: Write) -> Result<(), Error>;
+    /// a crash. Fails if `owner` was not the last to load the group. Called
+    /// for one write of an owner at a time. An error stops the group on this
+    /// node.
+    fn save(&self, group: &str, owner: ActorAddr, write: Write) -> Result<(), Error>;
 }
 
 /// Everything saved for a group.
@@ -60,17 +62,38 @@ pub struct LogEntry {
 /// a clone of its storage.
 #[derive(Clone, Default)]
 pub struct MemoryStorage {
-    groups: Arc<Mutex<HashMap<String, Saved>>>,
+    groups: Arc<Mutex<HashMap<String, Group>>>,
+}
+
+struct Group {
+    owner: ActorAddr,
+    saved: Option<Saved>,
+}
+
+impl MemoryStorage {
+    /// What is saved for `group`, for a test to look at.
+    pub fn saved(&self, group: &str) -> Option<Saved> {
+        self.groups.lock().unwrap().get(group)?.saved.clone()
+    }
 }
 
 impl RaftStorage for MemoryStorage {
-    fn load(&self, group: &str) -> Result<Option<Saved>, Error> {
-        Ok(self.groups.lock().unwrap().get(group).cloned())
+    fn load(&self, group: &str, owner: ActorAddr) -> Result<Option<Saved>, Error> {
+        let mut groups = self.groups.lock().unwrap();
+        let group = groups
+            .entry(group.to_owned())
+            .or_insert(Group { owner, saved: None });
+        group.owner = owner;
+        Ok(group.saved.clone())
     }
 
-    fn save(&self, group: &str, write: Write) -> Result<(), Error> {
+    fn save(&self, group: &str, owner: ActorAddr, write: Write) -> Result<(), Error> {
         let mut groups = self.groups.lock().unwrap();
-        let saved = groups.entry(group.to_owned()).or_default();
+        let group = groups
+            .get_mut(group)
+            .filter(|group| group.owner == owner)
+            .ok_or_else(|| Error::custom("the raft storage has another owner"))?;
+        let saved = group.saved.get_or_insert_default();
         saved.state = write.state;
         if let Some(snapshot) = write.snapshot {
             saved.snapshot = Some(snapshot);

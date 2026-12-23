@@ -30,6 +30,9 @@
 
 mod actor;
 mod log;
+mod replica;
+#[cfg(test)]
+mod simulation;
 mod storage;
 
 use std::collections::BTreeSet;
@@ -124,13 +127,13 @@ pub fn use_raft<A: Actor, M: StateMachine>(
 }
 
 impl<M: StateMachine> Raft<M> {
-    /// Applies `command` on every copy, and returns its output once it is
-    /// applied on this one.
+    /// Applies `command` once on every copy, and returns its output when it
+    /// is applied on this one.
     ///
-    /// Waits for a leader if there is none. After [`Error::Timeout`], or
-    /// [`Error::NodeLost`] if the leader was lost, the command may or may
-    /// not have been applied, or may still be. Proposing it again can apply
-    /// it twice.
+    /// Waits for a leader if there is none, and sends the command again if
+    /// the leader is lost. After an error such as [`Error::Timeout`], it may
+    /// or may not have been applied, or may still be. Each call is a new
+    /// command, so proposing it again can apply it twice.
     ///
     /// The future borrows nothing, so `handle` can run it with `spawn_task`.
     pub fn propose(
@@ -156,7 +159,7 @@ impl<M: StateMachine> Raft<M> {
         async move {
             actor_ref
                 .ask(|reply| RaftMessage::Query { query, reply })
-                .await
+                .await?
         }
     }
 }
