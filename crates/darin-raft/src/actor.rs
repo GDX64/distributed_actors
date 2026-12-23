@@ -153,7 +153,7 @@ impl<M: StateMachine> Actor for RaftActor<M> {
             Discovery::Found(_) => RaftMessage::PeerFound,
             Discovery::Lost(peer) => RaftMessage::PeerLost(peer.addr().node),
         });
-        cx.spawn_task(tokio::time::sleep(TICK), |()| RaftMessage::Tick);
+        cx.spawn_task(tick());
         Ok(RaftActor {
             group,
             storage,
@@ -207,7 +207,7 @@ impl<M: StateMachine> Actor for RaftActor<M> {
                 }
             }
             RaftMessage::Tick => {
-                ctx.spawn_task(tokio::time::sleep(TICK), |()| RaftMessage::Tick);
+                ctx.spawn_task(tick());
                 self.ticks += 1;
                 self.raft.tick();
                 self.retry_requests(ctx)?;
@@ -237,6 +237,11 @@ impl<M: StateMachine> Actor for RaftActor<M> {
     fn discovery_key(&self) -> Option<String> {
         Some(discovery_key(&self.group))
     }
+}
+
+async fn tick<M: StateMachine>() -> Option<RaftMessage<M>> {
+    tokio::time::sleep(TICK).await;
+    Some(RaftMessage::Tick)
 }
 
 fn discovery_key(group: &str) -> String {
@@ -351,8 +356,9 @@ impl<M: StateMachine> RaftActor<M> {
     fn save(&self, write: Write, ctx: &mut Ctx<Self>) {
         let (storage, group) = (self.storage.clone(), self.group.clone());
         let save = tokio::task::spawn_blocking(move || storage.save(&group, write));
-        ctx.spawn_task(save, |result| {
-            RaftMessage::Saved(result.map_err(Error::custom).flatten())
+        ctx.spawn_task(async move {
+            let result = save.await.map_err(Error::custom).flatten();
+            Some(RaftMessage::Saved(result))
         });
     }
 

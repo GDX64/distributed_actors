@@ -23,12 +23,7 @@ enum UsersMsg {
     },
     Get {
         key: String,
-        reply: ReplyTo<Option<String>>,
-    },
-    /// What the replicator answered to a `Get`.
-    Got {
-        value: Result<Option<String>, Error>,
-        reply: ReplyTo<Option<String>>,
+        reply: ReplyTo<Result<Option<String>, Error>>,
     },
 }
 
@@ -51,12 +46,12 @@ impl Actor for Users {
                 reply.send(());
             }
             UsersMsg::Get { key, reply } => {
-                ctx.spawn_task(self.replicator.get(&key), |value| UsersMsg::Got {
-                    value,
-                    reply,
+                let value = self.replicator.get(&key);
+                ctx.spawn_task(async move {
+                    reply.send(value.await);
+                    None
                 });
             }
-            UsersMsg::Got { value, reply } => reply.send(value?),
         }
         Ok(())
     }
@@ -85,6 +80,7 @@ async fn get(users: &ActorRef<Users>, key: &str) -> Option<String> {
     users
         .ask(|reply| UsersMsg::Get { key, reply })
         .await
+        .unwrap()
         .unwrap()
 }
 

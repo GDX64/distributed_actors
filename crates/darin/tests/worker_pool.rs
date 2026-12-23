@@ -7,7 +7,7 @@
 //! - spawning children from `handle` and keeping their refs in state
 //! - child events mapped into the parent's messages (`on_event`)
 //! - child exit notifications (`on_exit`)
-//! - `spawn_task`, whose result comes back as a message
+//! - `spawn_task`, which can end in a message
 //! - `ask` with a `ReplyTo`
 //! - shutdown: tasks dropped, children cleaned up before their parent
 
@@ -77,13 +77,10 @@ impl Actor for Worker {
     fn handle(&mut self, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WorkerMsg::Square(n) => {
-                ctx.spawn_task(
-                    async move {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        n * n
-                    },
-                    WorkerMsg::Computed,
-                );
+                ctx.spawn_task(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Some(WorkerMsg::Computed(n * n))
+                });
             }
             WorkerMsg::Hang => {
                 let guard = DropGuard(
@@ -91,14 +88,12 @@ impl Actor for Worker {
                     format!("worker {} task dropped", self.id),
                     self.id,
                 );
-                ctx.spawn_task(
-                    async move {
-                        guard.0.log(format!("worker {} task started", guard.2));
-                        std::future::pending::<()>().await;
-                        drop(guard);
-                    },
-                    |()| WorkerMsg::Computed(0),
-                );
+                ctx.spawn_task(async move {
+                    guard.0.log(format!("worker {} task started", guard.2));
+                    std::future::pending::<()>().await;
+                    drop(guard);
+                    None
+                });
             }
             WorkerMsg::Computed(value) => ctx.emit(WorkerEvent::Done(value)),
         }

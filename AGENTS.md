@@ -55,8 +55,9 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
   `Frame`, even on one node. Frames a node sends to itself skip the transport
   but are still serialized. Don't add shortcuts for local actors.
 - **State changes only in `handle`**, which is synchronous and handles one
-  message at a time. Async work goes in `ctx.spawn_task`, whose result comes
-  back as a message. Hook callbacks map things into the actor's own `Msg`;
+  message at a time. Async work goes in `ctx.spawn_task`, a future that may
+  end in a message (`None` if it has nothing to say, for example because it
+  replied itself). Hook callbacks map things into the actor's own `Msg`;
   they never touch state. `on_event` handlers return a future that may end
   in a message (`None` ignores the event) and get a `TaskCtx`, which can
   reach other actors but not the actor's state. A handler that awaits

@@ -43,7 +43,7 @@ impl Actor for Counter {
             Msg::Get(reply) => reply.send(self.total),
             Msg::ReportTo(other) => other.send(Msg::Add(self.total)),
             Msg::Pull(other) => {
-                ctx.spawn_task(async move { other.ask(Msg::Get).await }, Msg::Pulled)
+                ctx.spawn_task(async move { Some(Msg::Pulled(other.ask(Msg::Get).await)) })
             }
             Msg::Pulled(result) => self.total += result?,
             Msg::SpawnAndStop => {

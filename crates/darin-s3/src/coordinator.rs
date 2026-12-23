@@ -49,8 +49,6 @@ pub enum CoordinatorMsg {
     LiveNodes(ReplyTo<Vec<NodeId>>),
     /// The storage actor on this node stopped, or the node was lost.
     ReplicaDown(NodeId),
-    /// Every replica answered a request, or gave up on it.
-    Settled,
 }
 
 type Replicas = BTreeMap<NodeId, ActorRef<Storage>>;
@@ -103,8 +101,9 @@ impl Actor for Coordinator {
                     move |reply| StorageMsg::Put { key, data, reply }
                 });
                 let quorum = self.quorum;
-                ctx.spawn_task(answer_at_quorum(acks, quorum, reply, |_| ()), |()| {
-                    CoordinatorMsg::Settled
+                ctx.spawn_task(async move {
+                    answer_at_quorum(acks, quorum, reply, |_| ()).await;
+                    None
                 });
             }
             CoordinatorMsg::Delete { key, reply } => {
@@ -115,13 +114,17 @@ impl Actor for Coordinator {
                 });
                 let quorum = self.quorum;
                 let existed = |acks: &[bool]| acks.contains(&true);
-                ctx.spawn_task(answer_at_quorum(acks, quorum, reply, existed), |()| {
-                    CoordinatorMsg::Settled
+                ctx.spawn_task(async move {
+                    answer_at_quorum(acks, quorum, reply, existed).await;
+                    None
                 });
             }
             CoordinatorMsg::Get { key, reply } => {
                 let replicas: Vec<_> = self.live.values().cloned().collect();
-                ctx.spawn_task(read(replicas, key, reply), |()| CoordinatorMsg::Settled);
+                ctx.spawn_task(async move {
+                    read(replicas, key, reply).await;
+                    None
+                });
             }
             CoordinatorMsg::Holders { key, reply } => {
                 let holders = match self.keys.contains(&key) {
@@ -134,7 +137,6 @@ impl Actor for Coordinator {
             CoordinatorMsg::ReplicaDown(node) => {
                 self.live.remove(&node);
             }
-            CoordinatorMsg::Settled => {}
         }
         Ok(())
     }

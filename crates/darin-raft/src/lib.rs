@@ -17,7 +17,11 @@
 //! let raft = use_raft::<_, Accounts>(cx, "bank", &[NodeId(1), NodeId(2), NodeId(3)])?;
 //!
 //! // In its `handle`:
-//! ctx.spawn_task(self.raft.propose(command), |result| Msg::Done { result, reply });
+//! let result = self.raft.propose(command);
+//! ctx.spawn_task(async move {
+//!     reply.send(result.await);
+//!     None
+//! });
 //! ```
 //!
 //! Each node runs one [`RaftActor`] per group, which must be registered, and

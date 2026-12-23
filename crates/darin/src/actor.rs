@@ -37,8 +37,8 @@ pub trait Actor: Sized + Send + 'static {
     ) -> impl Future<Output = Result<Self, Error>> + Send;
 
     /// Handles one message. The only place where the actor changes. Async work
-    /// goes in `ctx.spawn_task`, whose result comes back as a message. An
-    /// error stops the actor with [`ExitReason::Failed`].
+    /// goes in `ctx.spawn_task`, which can end in another message. An error
+    /// stops the actor with [`ExitReason::Failed`].
     fn handle(&mut self, msg: Self::Msg, ctx: &mut Ctx<Self>) -> Result<(), Error>;
 
     /// Called during shutdown, after the cleanup hooks.

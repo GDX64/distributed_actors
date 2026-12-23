@@ -78,7 +78,7 @@ impl Actor for Worker {
 
     fn handle(&mut self, msg: WorkerMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
-            WorkerMsg::Square(n) => ctx.spawn_task(async move { n * n }, WorkerMsg::Computed),
+            WorkerMsg::Square(n) => ctx.spawn_task(async move { Some(WorkerMsg::Computed(n * n)) }),
             WorkerMsg::Computed(value) => ctx.emit(WorkerEvent::Done(value)),
             WorkerMsg::WhereAmI(reply) => reply.send(self.node_name.to_owned()),
         }

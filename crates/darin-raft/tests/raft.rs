@@ -45,12 +45,7 @@ struct Writer {
 #[derive(Serialize, Deserialize)]
 enum WriterMsg {
     Write(String, ReplyTo<Result<usize, Error>>),
-    Written(Result<usize, Error>, ReplyTo<Result<usize, Error>>),
     Read(ReplyTo<Result<Vec<String>, Error>>),
-    WasRead(
-        Result<Vec<String>, Error>,
-        ReplyTo<Result<Vec<String>, Error>>,
-    ),
 }
 
 impl Actor for Writer {
@@ -68,17 +63,19 @@ impl Actor for Writer {
     fn handle(&mut self, msg: WriterMsg, ctx: &mut Ctx<Self>) -> Result<(), Error> {
         match msg {
             WriterMsg::Write(line, reply) => {
-                ctx.spawn_task(self.raft.propose(line), |result| {
-                    WriterMsg::Written(result, reply)
+                let result = self.raft.propose(line);
+                ctx.spawn_task(async move {
+                    reply.send(result.await);
+                    None
                 });
             }
-            WriterMsg::Written(result, reply) => reply.send(result),
             WriterMsg::Read(reply) => {
-                ctx.spawn_task(self.raft.query(()), |result| {
-                    WriterMsg::WasRead(result, reply)
+                let lines = self.raft.query(());
+                ctx.spawn_task(async move {
+                    reply.send(lines.await);
+                    None
                 });
             }
-            WriterMsg::WasRead(result, reply) => reply.send(result),
         }
         Ok(())
     }

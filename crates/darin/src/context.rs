@@ -386,14 +386,20 @@ impl<A: Actor> Ctx<A> {
             .collect()
     }
 
-    /// Runs a future as a task owned by this actor. Its output is turned
-    /// into a message by `map`. The task is dropped if the actor stops first.
-    pub fn spawn_task<F, T>(&mut self, task: F, map: impl FnOnce(T) -> A::Msg + Send + 'static)
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.tasks.spawn(async move { Some(map(task.await)) });
+    /// Runs a future as a task owned by this actor, dropped if the actor
+    /// stops first. It may end in a message for this actor, to change its
+    /// state, or in `None` when there is nothing left to do:
+    ///
+    /// ```ignore
+    /// ctx.spawn_task(async move { Some(Msg::Loaded(load(id).await)) });
+    ///
+    /// ctx.spawn_task(async move {
+    ///     reply.send(load(id).await);
+    ///     None
+    /// });
+    /// ```
+    pub fn spawn_task(&mut self, task: impl Future<Output = Option<A::Msg>> + Send + 'static) {
+        self.tasks.spawn(task);
     }
 
     /// Sends an event to every subscriber.

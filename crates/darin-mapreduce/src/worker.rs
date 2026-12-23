@@ -133,9 +133,13 @@ impl Actor for Worker {
                 input,
                 partitions,
             } => match self.job(&name, ctx) {
-                Ok(runner) => ctx.spawn_task(runner.map(input, partitions), move |result| {
-                    WorkerMsg::Mapped { job, task, result }
-                }),
+                Ok(runner) => {
+                    let mapping = runner.map(input, partitions);
+                    ctx.spawn_task(async move {
+                        let result = mapping.await;
+                        Some(WorkerMsg::Mapped { job, task, result })
+                    });
+                }
                 Err(error) => ctx.emit(WorkerEvent::MapFailed { job, task, error }),
             },
             WorkerMsg::Mapped { job, task, result } => match result {
@@ -153,14 +157,14 @@ impl Actor for Worker {
                 partition,
                 sources,
             } => match self.job(&name, ctx) {
-                Ok(runner) => ctx.spawn_task(
-                    reduce_partition(runner, job, partition, sources),
-                    move |result| WorkerMsg::Reduced {
+                Ok(runner) => ctx.spawn_task(async move {
+                    let result = reduce_partition(runner, job, partition, sources).await;
+                    Some(WorkerMsg::Reduced {
                         job,
                         partition,
                         result,
-                    },
-                ),
+                    })
+                }),
                 Err(error) => ctx.emit(WorkerEvent::ReduceFailed {
                     job,
                     partition,
