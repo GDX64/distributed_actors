@@ -42,25 +42,6 @@ The review did not cover the other crates.
   frames carry no protocol version. This matters once nodes run different
   binaries.
 
-## darin-raft
-
-- [ ] **A leader can wait forever for a node that needs nothing.** Found by
-  the simulation on 2026-12-23, in 1 of 36,000 clusters. The leader took a
-  node for one that was behind and sent it a snapshot. The node already had
-  all of it, so its answers brought nothing new, and the leader (raft-rs
-  0.7.0) kept its progress in `Snapshot`, sending it no entries. With two
-  nodes nothing is committed any more, until the link drops or the leader
-  changes. No data is lost or wrong.
-  To repeat it, which fails with "stuck":
-  `RAFT_FIRST_SEED=501360 RAFT_SEEDS=1 cargo test -p darin-raft --lib two_nodes`
-  Not known yet: the exact line in raft-rs, whether it is reported or fixed
-  there, and whether it can happen with darin's transports, which keep
-  messages in order. The simulation reorders them.
-  Possible fix, not tested: on each tick in `replica.rs`, call
-  `report_snapshot(id, SnapshotStatus::Finish)` for every peer whose progress
-  `is_snapshot_caught_up()`. Add a test that sends a late refusal to a leader
-  with a compacted log.
-
 ## Suggested order
 
 The first two bugs come first: both silently lose behaviour that users rely

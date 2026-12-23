@@ -717,6 +717,47 @@ fn saving_a_snapshot_can_take_longer_than_an_election() {
     simulation.recover();
 }
 
+/// raft-rs believes a refusal from before the node caught up, and sends it a
+/// snapshot of what it has. The answer to that brings nothing new.
+#[test]
+fn a_late_refusal_does_not_leave_a_node_behind() {
+    use MessageType::{MsgAppendResponse, MsgSnapshot};
+    let mut simulation = calm_group();
+    for _ in 0..60 {
+        simulation.propose(0);
+        simulation.run_calmly(1);
+    }
+    simulation.run_calmly(10);
+    let leader = simulation.nodes[0].replica.as_mut().unwrap();
+    let mut refusal = Message::default();
+    refusal.set_msg_type(MsgAppendResponse);
+    refusal.term = leader.leads().unwrap();
+    refusal.from = 3;
+    refusal.to = 1;
+    refusal.reject = true;
+    refusal.index = leader.last_index();
+    refusal.reject_hint = 0;
+
+    // Makes the leader ask what the node has, instead of assuming it.
+    leader.peer_lost(NodeId(3));
+    simulation.send(2, refusal);
+    let refusal = simulation.take(2, 0, MsgAppendResponse);
+    simulation.deliver_now(refusal);
+    let snapshot = simulation.take(0, 2, MsgSnapshot);
+    simulation.deliver_now(snapshot);
+
+    simulation.propose(0);
+    simulation.run_calmly(20);
+    let commands = &simulation.nodes[2]
+        .replica
+        .as_ref()
+        .unwrap()
+        .machine()
+        .commands;
+    assert_eq!(simulation.history.len(), 61);
+    assert_eq!(*commands, simulation.history);
+}
+
 /// Lost on the way to a leader that stays, so nothing else tells.
 #[test]
 fn a_lost_request_is_sent_again() {

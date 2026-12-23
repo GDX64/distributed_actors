@@ -261,6 +261,8 @@ impl<M: StateMachine> Replica<M> {
             self.raft.tick();
         }
 
+        self.end_needless_snapshots();
+
         let now = self.ticks;
         for (request, _) in self.proposals.extract_if(.., |_, p| p.expires <= now) {
             self.effects.outputs.push((request, Err(Error::Timeout)));
@@ -351,6 +353,24 @@ impl<M: StateMachine> Replica<M> {
             }
         }
         Ok(mem::take(&mut self.effects))
+    }
+
+    /// raft-rs 0.7.0 can take a node for one that is behind, because of a late
+    /// refusal, and send it a snapshot of what it is known to have. It then
+    /// waits for the node to get further, which needs entries that it does not
+    /// send while it waits.
+    fn end_needless_snapshots(&mut self) {
+        let nodes: Vec<u64> = self
+            .raft
+            .raft
+            .prs()
+            .iter()
+            .filter(|(_, progress)| progress.is_snapshot_caught_up())
+            .map(|(node, _)| *node)
+            .collect();
+        for node in nodes {
+            self.raft.report_snapshot(node, SnapshotStatus::Finish);
+        }
     }
 
     fn new_request(&mut self) -> u64 {
@@ -502,6 +522,10 @@ fn checked<T: Serialize + DeserializeOwned>(value: &T) -> Result<Vec<u8>, Error>
 impl<M: StateMachine> Replica<M> {
     pub(crate) fn machine(&self) -> &M {
         &self.state.machine
+    }
+
+    pub(crate) fn last_index(&self) -> u64 {
+        self.raft.raft.raft_log.last_index()
     }
 
     /// The term this node leads, if it is a leader.
