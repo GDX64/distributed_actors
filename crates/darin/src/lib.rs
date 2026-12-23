@@ -6,8 +6,9 @@
 //! Both return `Result<_, darin::Error>`; an error stops the actor.
 //!
 //! Actors share values in two ways, both by string key:
-//! - resources, given to a node with `provide_resource` and read with
-//!   `resource`: anything, but only on that node;
+//! - resources, given to a node with `provide_resource` or created on first
+//!   use with `resource_or_insert_with`, and read with `resource`: anything,
+//!   but only on that node;
 //! - provided values, given by an actor with `provide` and read with
 //!   `inject` by its descendants on any node: must be serializable.
 //!
@@ -40,7 +41,7 @@ pub mod transport;
 pub use actor::{Actor, ExitReason};
 pub use actor_ref::{ActorRef, DEFAULT_ASK_TIMEOUT, ReplyTo};
 pub use app::{App, AppBuilder, AppHandle, NodeHandle};
-pub use context::{Ctx, Discovery, PeerChange, Setup, TaskCtx};
+pub use context::{Ctx, Discovery, NodeCtx, PeerChange, Setup, TaskCtx};
 pub use error::Error;
 pub use events::Events;
 pub use ids::{ActorAddr, ActorId, NodeId};

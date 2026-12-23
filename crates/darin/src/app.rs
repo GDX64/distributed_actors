@@ -71,6 +71,7 @@ impl AppBuilder {
             Resource {
                 value: Box::new(resource),
                 type_name: type_name::<T>(),
+                dynamic: false,
             },
         );
         self
@@ -83,6 +84,7 @@ impl AppBuilder {
         let node = self.register::<A>().into_node();
 
         let root = node.new_actor_addr(node.id());
+        node.set_root(root.actor);
         node.send(
             root.node,
             &Frame::Spawn {

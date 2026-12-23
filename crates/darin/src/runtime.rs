@@ -95,7 +95,7 @@ async fn run<A: Actor>(
         Err(panic) => return ExitReason::Panicked(panic_message(panic)),
     }
     ctx.start_children();
-    if ctx.parent.is_none() {
+    if ctx.node.is_root(ctx.me.actor) {
         ctx.node.set_root_status(RootStatus::Running);
     }
     if ctx.stop_requested {
@@ -352,7 +352,10 @@ async fn shut_down<A: Actor>(
                 reason,
             },
         ),
-        None => ctx.node.set_root_status(RootStatus::Exited(reason)),
+        None if ctx.node.is_root(ctx.me.actor) => {
+            ctx.node.set_root_status(RootStatus::Exited(reason))
+        }
+        None => {}
     }
 }
 

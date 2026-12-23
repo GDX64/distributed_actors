@@ -3,7 +3,7 @@
 use std::any::{Any, type_name};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -34,6 +34,22 @@ pub(crate) type Resources = HashMap<String, Resource>;
 pub(crate) struct Resource {
     pub value: Box<dyn Any + Send + Sync>,
     pub type_name: &'static str,
+    /// Created by an actor, not given to the app. Dropped when the node
+    /// stops.
+    pub dynamic: bool,
+}
+
+impl Resource {
+    fn read<T: Clone + 'static>(&self, key: &str) -> Result<T, Error> {
+        match self.value.downcast_ref::<T>() {
+            Some(value) => Ok(value.clone()),
+            None => Err(Error::TypeMismatch {
+                key: key.to_owned(),
+                provided: self.type_name.to_owned(),
+                requested: type_name::<T>().to_owned(),
+            }),
+        }
+    }
 }
 
 type Directory = BTreeMap<(String, String), BTreeSet<ActorAddr>>;
@@ -71,7 +87,9 @@ pub(crate) struct NodeInner {
     local: UnboundedSender<TransportEvent>,
     outbound: Arc<dyn Outbound>,
     registry: HashMap<&'static str, Factory>,
-    resources: Resources,
+    resources: Mutex<Resources>,
+    /// The actor the app mounted, if any. The node's status follows it.
+    root: OnceLock<ActorId>,
     actors: Mutex<HashMap<ActorId, UnboundedSender<Frame>>>,
     pending: Mutex<HashMap<RequestId, PendingAsk>>,
     /// The peers that are up. Updated before actors are told of a change.
@@ -112,7 +130,8 @@ impl Node {
                 local,
                 outbound,
                 registry,
-                resources,
+                resources: Mutex::new(resources),
+                root: OnceLock::new(),
                 actors: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
                 peers: Mutex::new(BTreeSet::new()),
@@ -170,17 +189,39 @@ impl Node {
     }
 
     pub(crate) fn resource<T: Clone + 'static>(&self, key: &str) -> Result<Option<T>, Error> {
-        let Some(resource) = self.inner.resources.get(key) else {
-            return Ok(None);
-        };
-        match resource.value.downcast_ref::<T>() {
-            Some(value) => Ok(Some(value.clone())),
-            None => Err(Error::TypeMismatch {
-                key: key.to_owned(),
-                provided: resource.type_name.to_owned(),
-                requested: type_name::<T>().to_owned(),
-            }),
+        let resources = self.inner.resources.lock().unwrap();
+        resources.get(key).map(|r| r.read(key)).transpose()
+    }
+
+    /// The resource under `key`, made by `create` if there is none. The
+    /// table stays locked meanwhile, so only one caller creates it.
+    pub(crate) fn resource_or_insert_with<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: &str,
+        create: impl FnOnce() -> T,
+    ) -> Result<T, Error> {
+        let mut resources = self.inner.resources.lock().unwrap();
+        if let Some(resource) = resources.get(key) {
+            return resource.read(key);
         }
+        let value = create();
+        resources.insert(
+            key.to_owned(),
+            Resource {
+                value: Box::new(value.clone()),
+                type_name: type_name::<T>(),
+                dynamic: true,
+            },
+        );
+        Ok(value)
+    }
+
+    pub(crate) fn set_root(&self, actor: ActorId) {
+        let _ = self.inner.root.set(actor);
+    }
+
+    pub(crate) fn is_root(&self, actor: ActorId) -> bool {
+        self.inner.root.get() == Some(&actor)
     }
 
     pub(crate) fn register_request(
@@ -276,6 +317,12 @@ impl Node {
         }
         self.inner.pending.lock().unwrap().clear();
         self.inner.actors.lock().unwrap().clear();
+        // They can hold refs to this node, which would keep it alive.
+        self.inner
+            .resources
+            .lock()
+            .unwrap()
+            .retain(|_, resource| !resource.dynamic);
     }
 
     fn route(&self, frame: Frame) {
@@ -467,7 +514,8 @@ impl Node {
                     reason,
                 },
             ),
-            None => self.set_root_status(RootStatus::Exited(reason)),
+            None if self.is_root(me.actor) => self.set_root_status(RootStatus::Exited(reason)),
+            None => {}
         }
     }
 

@@ -51,6 +51,38 @@ pub enum Discovery<C> {
     Lost(ActorRef<C>),
 }
 
+/// What a resource created by
+/// [`resource_or_insert_with`](Ctx::resource_or_insert_with) can use: the
+/// node, and nothing of the actor that happened to ask first.
+pub struct NodeCtx {
+    node: Node,
+}
+
+impl NodeCtx {
+    pub fn node_id(&self) -> NodeId {
+        self.node.id()
+    }
+
+    /// Spawns an actor owned by the node: it has no parent, inherits no
+    /// provided values, and stops when the node does. `A` must be registered
+    /// on the node. Nothing restarts it if it stops.
+    pub fn spawn<A: Actor>(&self, args: A::Args) -> ActorRef<A> {
+        let addr = self.node.new_actor_addr(self.node.id());
+        self.node.send(
+            addr.node,
+            &Frame::Spawn {
+                actor: addr.actor,
+                type_name: A::NAME.to_owned(),
+                args: codec::encode(&args),
+                parent: None,
+                provided: Provided::new(),
+            },
+        );
+        self.node.send(addr.node, &Frame::Start { to: addr.actor });
+        ActorRef::new(self.node.clone(), addr)
+    }
+}
+
 /// An actor's context: its hooks, children, subscriptions and tasks.
 /// Everything registered here lives no longer than the actor.
 pub struct Ctx<A: Actor> {
@@ -129,6 +161,30 @@ impl<A: Actor> Ctx<A> {
         key: &str,
     ) -> Result<Option<T>, Error> {
         self.node.resource::<T>(key)
+    }
+
+    /// The resource under `key`, made by `create` the first time an actor
+    /// on this node asks for it. Every later call gets a clone of it. An
+    /// error if the resource under `key` has another type.
+    ///
+    /// Through the [`NodeCtx`] it gets, `create` can spawn actors that belong
+    /// to the node, which makes them singletons:
+    ///
+    /// ```ignore
+    /// let cache = ctx.resource_or_insert_with("cache", |node| node.spawn::<Cache>(()))?;
+    /// ```
+    ///
+    /// Other actors on the node wait while `create` runs, so it must not
+    /// block.
+    pub fn resource_or_insert_with<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: &str,
+        create: impl FnOnce(&NodeCtx) -> T,
+    ) -> Result<T, Error> {
+        let node = NodeCtx {
+            node: self.node.clone(),
+        };
+        self.node.resource_or_insert_with(key, || create(&node))
     }
 
     /// Provides a value to this actor's descendants, on any node, read with

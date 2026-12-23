@@ -18,7 +18,7 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
     `on_exit`, `on_peer`, `peers`, `discover`, `on_discover`,
-    `spawn_task`, `emit`, `provide`, `inject`, `resource`, ...), and `TaskCtx` for `on_event` handlers
+    `spawn_task`, `emit`, `provide`, `inject`, `resource`, `resource_or_insert_with`, ...), and `TaskCtx` for `on_event` handlers
   - `runtime.rs`: each actor's run loop and its shutdown order
   - `node.rs`: routes frames to actors, pending asks, lost peers
   - `frame.rs`: the wire protocol between nodes
@@ -74,7 +74,9 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
   messages, not source errors. Missing values are `Ok(None)`; wrong types are
   errors.
 - **Two ways to share values**, both by string key: node resources
-  (`provide_resource` / `resource`, anything, node-local) and subtree values
+  (`provide_resource` / `resource`, anything, node-local; or created on
+  first use with `resource_or_insert_with`, which can spawn node-owned
+  singleton actors) and subtree values
   (`provide` / `inject`, serializable, inherited by descendants on any node).
 
 ## Tests
