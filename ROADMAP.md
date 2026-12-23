@@ -34,6 +34,16 @@ The review did not cover the other crates.
 - [ ] **`NodeHandle::stop` breaks the shutdown order.** Parents don't wait for
   children: a parent ran its cleanup before its child's. `stop` also returns
   before any cleanup has finished.
+- [ ] **A failed node-owned actor stays dead.** (Found on 2026-12-23.) An
+  actor made with `resource_or_insert_with` and `NodeCtx::spawn` has no
+  parent to restart it, and nothing removes its `ActorRef` from the node's
+  resources. Everyone who asks for the resource keeps getting the dead ref,
+  and `ActorNotFound` from it, until the node restarts. `use_replication` and
+  `use_raft` both work this way: after one failed save, a node's raft copy is
+  gone (`a_node_stops_when_it_cannot_save` in `darin-raft`).
+  Possible fix: let the node drop the resource when the actor stops, so that
+  the next use creates it again. Those who already hold the ref would still
+  need to be told, or the node could restart the actor under the same address.
 
 ## Found by reading, not reproduced
 
