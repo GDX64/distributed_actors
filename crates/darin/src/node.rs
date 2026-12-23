@@ -1,7 +1,7 @@
 //! A node hosts actors and routes the frames it receives to them.
 
 use std::any::{Any, type_name};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +35,8 @@ pub(crate) struct Resource {
     pub value: Box<dyn Any + Send + Sync>,
     pub type_name: &'static str,
 }
+
+type Directory = BTreeMap<(String, String), BTreeSet<ActorAddr>>;
 
 type ReplySender = oneshot::Sender<Result<Vec<u8>, Error>>;
 
@@ -74,6 +76,13 @@ pub(crate) struct NodeInner {
     pending: Mutex<HashMap<RequestId, PendingAsk>>,
     /// The peers that are up. Updated before actors are told of a change.
     peers: Mutex<BTreeSet<NodeId>>,
+    /// The discoverable actors running on this node, to announce to peers.
+    /// Held while sending, so a peer gets the changes in order and misses
+    /// none. Locked before `peers`.
+    published: Mutex<HashMap<ActorAddr, (&'static str, String)>>,
+    /// The discoverable actors on every reachable node, by type name and
+    /// discovery key.
+    directory: Mutex<Directory>,
     /// Why actors that failed to spawn are gone, for late exit subscribers.
     tombstones: Mutex<HashMap<ActorId, ExitReason>>,
     next_id: AtomicU64,
@@ -107,6 +116,8 @@ impl Node {
                 actors: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
                 peers: Mutex::new(BTreeSet::new()),
+                published: Mutex::new(HashMap::new()),
+                directory: Mutex::new(BTreeMap::new()),
                 tombstones: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
                 stopped: AtomicBool::new(false),
@@ -205,6 +216,47 @@ impl Node {
         self.inner.peers.lock().unwrap().iter().copied().collect()
     }
 
+    /// Makes a local actor discoverable, here and on every peer.
+    pub(crate) fn publish(&self, actor: ActorAddr, type_name: &'static str, key: String) {
+        let mut published = self.inner.published.lock().unwrap();
+        self.broadcast(&Frame::Announce {
+            actor,
+            type_name: type_name.to_owned(),
+            key: key.clone(),
+        });
+        published.insert(actor, (type_name, key));
+    }
+
+    /// Undoes `publish`. Does nothing for an actor that is not published.
+    pub(crate) fn unpublish(&self, actor: ActorAddr) {
+        let mut published = self.inner.published.lock().unwrap();
+        if let Some((type_name, key)) = published.remove(&actor) {
+            self.broadcast(&Frame::Withdraw {
+                actor,
+                type_name: type_name.to_owned(),
+                key,
+            });
+        }
+    }
+
+    /// Sends a frame to this node and every peer.
+    fn broadcast(&self, frame: &Frame) {
+        self.send(self.id(), frame);
+        for peer in self.peers() {
+            self.send(peer, frame);
+        }
+    }
+
+    /// The actors of a type with a discovery key that this node knows of,
+    /// in order.
+    pub(crate) fn discovered(&self, type_name: &str, key: &str) -> Vec<ActorAddr> {
+        let directory = self.inner.directory.lock().unwrap();
+        directory
+            .get(&(type_name.to_owned(), key.to_owned()))
+            .map(|actors| actors.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn root_status(&self) -> watch::Receiver<RootStatus> {
         self.inner.root_status.subscribe()
     }
@@ -263,6 +315,48 @@ impl Node {
                     ),
                 }
             }
+            Frame::Announce {
+                actor,
+                type_name,
+                key,
+            } => {
+                let new = self
+                    .inner
+                    .directory
+                    .lock()
+                    .unwrap()
+                    .entry((type_name.clone(), key.clone()))
+                    .or_default()
+                    .insert(actor);
+                if new {
+                    self.tell_actors(|| Frame::Found {
+                        actor,
+                        type_name: type_name.clone(),
+                        key: key.clone(),
+                    });
+                }
+            }
+            Frame::Withdraw {
+                actor,
+                type_name,
+                key,
+            } => {
+                let entry = (type_name, key);
+                let removed = self
+                    .inner
+                    .directory
+                    .lock()
+                    .unwrap()
+                    .get_mut(&entry)
+                    .is_some_and(|actors| actors.remove(&actor));
+                if removed {
+                    self.tell_actors(|| Frame::Lost {
+                        actor,
+                        type_name: entry.0.clone(),
+                        key: entry.1.clone(),
+                    });
+                }
+            }
             frame => {
                 let Some(to) = frame.target() else { return };
                 let inbox = self.inner.actors.lock().unwrap().get(&to).cloned();
@@ -299,11 +393,43 @@ impl Node {
         }
 
         self.tell_actors(|| Frame::PeerDown { node: peer });
+        self.forget_discovered(peer);
+    }
+
+    /// Removes the actors of a lost node from the directory.
+    fn forget_discovered(&self, peer: NodeId) {
+        let mut lost = Vec::new();
+        for (entry, actors) in self.inner.directory.lock().unwrap().iter_mut() {
+            actors.retain(|&actor| {
+                if actor.node == peer {
+                    lost.push((actor, entry.clone()));
+                }
+                actor.node != peer
+            });
+        }
+        for (actor, (type_name, key)) in lost {
+            self.tell_actors(|| Frame::Lost {
+                actor,
+                type_name: type_name.clone(),
+                key: key.clone(),
+            });
+        }
     }
 
     /// A peer is reachable, for the first time or again in a new session.
     fn peer_up(&self, peer: NodeId) {
-        self.inner.peers.lock().unwrap().insert(peer);
+        {
+            let published = self.inner.published.lock().unwrap();
+            self.inner.peers.lock().unwrap().insert(peer);
+            for (&actor, (type_name, key)) in published.iter() {
+                let announce = Frame::Announce {
+                    actor,
+                    type_name: (*type_name).to_owned(),
+                    key: key.clone(),
+                };
+                self.send(peer, &announce);
+            }
+        }
         self.tell_actors(|| Frame::PeerUp { node: peer });
     }
 

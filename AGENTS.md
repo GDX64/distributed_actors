@@ -17,8 +17,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
 - `crates/darin/src`:
   - `actor.rs`: the `Actor` trait and `ExitReason`
   - `context.rs`: `Ctx`/`Setup` and the hooks (`spawn_child`, `on_event`,
-    `on_exit`, `on_peer`, `peers`, `spawn_task`, `emit`, `provide`,
-    `inject`, `resource`, ...), and `TaskCtx` for `on_event` handlers
+    `on_exit`, `on_peer`, `peers`, `discover`, `on_discover`,
+    `spawn_task`, `emit`, `provide`, `inject`, `resource`, ...), and `TaskCtx` for `on_event` handlers
   - `runtime.rs`: each actor's run loop and its shutdown order
   - `node.rs`: routes frames to actors, pending asks, lost peers
   - `frame.rs`: the wire protocol between nodes
@@ -61,6 +61,10 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
   report peers going up and down. Actor semantics live in the node.
 - **Nodes are peers.** There is no master node; hierarchy comes from the
   actor tree. Coordination, when needed, should be built from actors.
+- **Discovery is opt-in and local to read.** An actor whose `discovery_key`
+  returns a key is announced to every peer, and found by type and key. Each
+  node keeps its own directory, with no registry node, so nodes can briefly
+  disagree.
 - **Spawns fail late.** `spawn_child` returns a ref at once; the host node
   decides. A child that cannot be spawned is logged, and fails its parent
   with `Error::ChildSpawnFailed` unless the parent watched it with `on_exit`

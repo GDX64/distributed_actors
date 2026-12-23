@@ -21,6 +21,16 @@ pub trait Actor: Sized + 'static {
     /// State owned by the runtime and passed to `handle`.
     type State: Send + 'static;
 
+    /// The key this actor can be found by from any node, with
+    /// [`Ctx::discover`] and [`Ctx::on_discover`], or `None`, the default,
+    /// to not be found. Actors of one type can share a key or not.
+    ///
+    /// Read once, when `setup` succeeds. The actor is found from then until
+    /// it starts to stop.
+    fn discovery_key(_state: &Self::State) -> Option<String> {
+        None
+    }
+
     /// Runs once before any message is handled. Registers hooks on `cx` and
     /// returns the initial state. An error stops the actor with
     /// [`ExitReason::Failed`] before it handles anything.

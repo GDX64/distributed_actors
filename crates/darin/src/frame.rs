@@ -97,6 +97,32 @@ pub(crate) enum Frame {
         request: RequestId,
         result: Result<Vec<u8>, Error>,
     },
+    /// Tells a node that a discoverable actor is there to be found.
+    Announce {
+        actor: ActorAddr,
+        type_name: String,
+        key: String,
+    },
+    /// Tells a node that an announced actor is stopping.
+    Withdraw {
+        actor: ActorAddr,
+        type_name: String,
+        key: String,
+    },
+    /// Given by a node to its own actors when a discoverable actor appears
+    /// in its directory. Never sent between nodes.
+    Found {
+        actor: ActorAddr,
+        type_name: String,
+        key: String,
+    },
+    /// Given by a node to its own actors when a discoverable actor leaves
+    /// its directory. Never sent between nodes.
+    Lost {
+        actor: ActorAddr,
+        type_name: String,
+        key: String,
+    },
     /// Given by a node to its own actors when a peer becomes reachable, or
     /// reachable again. Never sent between nodes.
     PeerUp {
@@ -123,6 +149,10 @@ impl Frame {
             | Frame::Stop { to } => Some(*to),
             Frame::Spawn { .. }
             | Frame::Reply { .. }
+            | Frame::Announce { .. }
+            | Frame::Withdraw { .. }
+            | Frame::Found { .. }
+            | Frame::Lost { .. }
             | Frame::PeerUp { .. }
             | Frame::PeerDown { .. } => None,
         }

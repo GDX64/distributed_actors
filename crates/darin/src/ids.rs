@@ -12,14 +12,14 @@ pub struct NodeId(pub u64);
 /// node that spawned it plus a counter on that node. A node that restarts
 /// gets a new incarnation, so refs from before the restart can never reach
 /// an unrelated new actor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ActorId {
     pub(crate) origin: u64,
     pub(crate) seq: u64,
 }
 
 /// Where an actor lives: the node hosting it and its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ActorAddr {
     pub node: NodeId,
     pub actor: ActorId,

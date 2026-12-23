@@ -102,6 +102,11 @@ async fn run<A: Actor>(
         return ExitReason::Stopped;
     }
     let state = state.as_mut().expect("state was just set");
+    match catch_unwind(AssertUnwindSafe(|| A::discovery_key(state))) {
+        Ok(Some(key)) => ctx.node.publish(ctx.me, A::NAME, key),
+        Ok(None) => {}
+        Err(panic) => return ExitReason::Panicked(panic_message(panic)),
+    }
 
     while let Some(frame) = early.pop_front() {
         if let Some(reason) = on_frame(ctx, state, frame) {
@@ -192,8 +197,28 @@ fn on_frame<A: Actor>(ctx: &mut Ctx<A>, state: &mut A::State, frame: Frame) -> O
             dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Down(node)))
         }
         Frame::PeerUp { node } => dispatch_all(ctx, state, ctx.peer_messages(PeerChange::Up(node))),
+        Frame::Found {
+            actor,
+            type_name,
+            key,
+        } => {
+            let msgs = ctx.discovery_messages((&type_name, &key), true, actor);
+            dispatch_all(ctx, state, msgs)
+        }
+        Frame::Lost {
+            actor,
+            type_name,
+            key,
+        } => {
+            let msgs = ctx.discovery_messages((&type_name, &key), false, actor);
+            dispatch_all(ctx, state, msgs)
+        }
         Frame::Stop { .. } => Some(ExitReason::Stopped),
-        Frame::Start { .. } | Frame::Spawn { .. } | Frame::Reply { .. } => None,
+        Frame::Start { .. }
+        | Frame::Spawn { .. }
+        | Frame::Reply { .. }
+        | Frame::Announce { .. }
+        | Frame::Withdraw { .. } => None,
     }
 }
 
@@ -258,6 +283,8 @@ async fn shut_down<A: Actor>(
     inbox: &mut UnboundedReceiver<Frame>,
     reason: ExitReason,
 ) {
+    // First, so that nobody finds an actor that is on its way out.
+    ctx.node.unpublish(ctx.me);
     ctx.tasks.shutdown().await;
 
     for child in &ctx.children {

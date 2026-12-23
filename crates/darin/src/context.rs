@@ -27,6 +27,10 @@ pub(crate) type EventHandler<A> =
     Box<dyn Fn(&Node, &[u8], TaskCtx<A>) -> Result<EventWork<A>, DecodeError> + Send>;
 pub(crate) type ExitHandler<A> = Box<dyn FnOnce(ExitReason) -> <A as Actor>::Msg + Send>;
 pub(crate) type PeerHandler<A> = Box<dyn Fn(PeerChange) -> <A as Actor>::Msg + Send>;
+/// Told that an actor was found or lost, with its type name and key. `None`
+/// if it is not what the handler asked for.
+pub(crate) type DiscoveryHandler<A> =
+    Box<dyn Fn(&Node, (&str, &str), bool, ActorAddr) -> Option<<A as Actor>::Msg> + Send>;
 
 /// A change in which nodes this node can reach, reported by `on_peer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,6 +40,15 @@ pub enum PeerChange {
     Up(NodeId),
     /// The node is lost.
     Down(NodeId),
+}
+
+/// A discoverable actor appearing or disappearing, reported by
+/// `on_discover`.
+pub enum Discovery<C> {
+    /// The actor can be reached: it started, or its node came up.
+    Found(ActorRef<C>),
+    /// The actor is stopping, or its node is lost.
+    Lost(ActorRef<C>),
 }
 
 /// An actor's context: its hooks, children, subscriptions and tasks.
@@ -49,6 +62,7 @@ pub struct Ctx<A: Actor> {
     pub(crate) event_handlers: HashMap<SubscriptionId, EventHandler<A>>,
     pub(crate) exit_handlers: HashMap<SubscriptionId, ExitHandler<A>>,
     pub(crate) peer_handlers: Vec<PeerHandler<A>>,
+    pub(crate) discovery_handlers: Vec<DiscoveryHandler<A>>,
     /// Subscriptions this actor holds, by the actor they watch.
     pub(crate) watching: HashMap<ActorAddr, Vec<SubscriptionId>>,
     /// Actors subscribed to this actor's events.
@@ -87,6 +101,7 @@ impl<A: Actor> Ctx<A> {
             event_handlers: HashMap::new(),
             exit_handlers: HashMap::new(),
             peer_handlers: Vec::new(),
+            discovery_handlers: Vec::new(),
             watching: HashMap::new(),
             event_subscribers: Vec::new(),
             exit_subscribers: Vec::new(),
@@ -268,6 +283,53 @@ impl<A: Actor> Ctx<A> {
         self.peer_handlers.iter().map(|map| map(change)).collect()
     }
 
+    /// The actors of type `C` that can be found by `key` right now, on any
+    /// node, this one included. See
+    /// [`discovery_key`](Actor::discovery_key).
+    ///
+    /// News from other nodes takes a moment to arrive, so nodes can briefly
+    /// disagree.
+    pub fn discover<C: Actor>(&self, key: &str) -> Vec<ActorRef<C>> {
+        discover(&self.node, key)
+    }
+
+    /// Sends this actor a message when an actor of type `C` with this `key`
+    /// is found or lost. As with [`on_peer`](Self::on_peer), read the ones
+    /// already there with [`discover`](Self::discover) in `setup`: one that
+    /// appears around that time can be both listed and reported, so handle
+    /// `Found` for a known actor.
+    pub fn on_discover<C: Actor>(
+        &mut self,
+        key: impl Into<String>,
+        map: impl Fn(Discovery<C>) -> A::Msg + Send + 'static,
+    ) {
+        let key = key.into();
+        self.discovery_handlers
+            .push(Box::new(move |node, entry, found, addr| {
+                if entry != (C::NAME, key.as_str()) {
+                    return None;
+                }
+                let actor = ActorRef::new(node.clone(), addr);
+                Some(map(match found {
+                    true => Discovery::Found(actor),
+                    false => Discovery::Lost(actor),
+                }))
+            }));
+    }
+
+    /// Turns a directory change into this actor's messages.
+    pub(crate) fn discovery_messages(
+        &self,
+        entry: (&str, &str),
+        found: bool,
+        actor: ActorAddr,
+    ) -> Vec<A::Msg> {
+        self.discovery_handlers
+            .iter()
+            .filter_map(|map| map(&self.node, entry, found, actor))
+            .collect()
+    }
+
     /// Runs a future as a task owned by this actor. Its output is turned
     /// into a message by `map`. The task is dropped if the actor stops first.
     pub fn spawn_task<F, T>(&mut self, task: F, map: impl FnOnce(T) -> A::Msg + Send + 'static)
@@ -432,6 +494,11 @@ impl<A: Actor> TaskCtx<A> {
     pub fn peers(&self) -> Vec<NodeId> {
         self.node.peers()
     }
+
+    /// Like [`Ctx::discover`].
+    pub fn discover<C: Actor>(&self, key: &str) -> Vec<ActorRef<C>> {
+        discover(&self.node, key)
+    }
 }
 
 impl<A> Clone for TaskCtx<A> {
@@ -443,6 +510,13 @@ impl<A> Clone for TaskCtx<A> {
             _actor: PhantomData,
         }
     }
+}
+
+fn discover<C: Actor>(node: &Node, key: &str) -> Vec<ActorRef<C>> {
+    node.discovered(C::NAME, key)
+        .into_iter()
+        .map(|addr| ActorRef::new(node.clone(), addr))
+        .collect()
 }
 
 fn inject<T: DeserializeOwned>(

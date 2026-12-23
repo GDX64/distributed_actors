@@ -11,6 +11,12 @@
 //! - provided values, given by an actor with `provide` and read with
 //!   `inject` by its descendants on any node: must be serializable.
 //!
+//! Actors find each other without being handed a ref through a
+//! [`discovery_key`](Actor::discovery_key): each node keeps a directory of
+//! the actors with a key on the nodes it can reach, read by type and key
+//! with `discover` and followed with `on_discover`. Nodes tell their direct
+//! peers only.
+//!
 //! Everything addressed to an [`ActorRef`] is serialized and goes through a
 //! transport, even on a single node, so local and remote actors follow the
 //! same code path. Frames a node sends to itself skip the transport but are
@@ -34,14 +40,14 @@ pub mod transport;
 pub use actor::{Actor, ExitReason};
 pub use actor_ref::{ActorRef, DEFAULT_ASK_TIMEOUT, ReplyTo};
 pub use app::{App, AppBuilder, AppHandle, NodeHandle};
-pub use context::{Ctx, PeerChange, Setup, TaskCtx};
+pub use context::{Ctx, Discovery, PeerChange, Setup, TaskCtx};
 pub use error::Error;
 pub use events::Events;
 pub use ids::{ActorAddr, ActorId, NodeId};
 
 pub mod prelude {
     pub use crate::{
-        Actor, ActorRef, App, AppHandle, Ctx, Events, ExitReason, NodeHandle, NodeId, PeerChange,
-        ReplyTo, Setup, TaskCtx,
+        Actor, ActorRef, App, AppHandle, Ctx, Discovery, Events, ExitReason, NodeHandle, NodeId,
+        PeerChange, ReplyTo, Setup, TaskCtx,
     };
 }
