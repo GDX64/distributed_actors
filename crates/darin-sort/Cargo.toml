@@ -1,0 +1,15 @@
+[package]
+name = "darin-sort"
+description = "Distributed sample sort on darin actors: a coordinator and one worker per node"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+darin = { path = "../darin" }
+futures-util = "0.3"
+serde.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+darin-testkit = { path = "../darin-testkit" }

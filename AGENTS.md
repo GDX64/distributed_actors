@@ -12,6 +12,8 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   a user would. `Job` trait and `Jobs` registry; non-generic `Coordinator`
   and `Worker` actors that move encoded data and look jobs up by name;
   tests in `tests/word_count.rs`, a runnable `examples/word_count.rs`.
+- `crates/darin-sort`: distributed sample sort of `u64`, a skeleton not yet
+  implemented. `Coordinator` and `Worker` actors.
 - `crates/darin-replication`: a key-value map replicated on every node with
   no coordinator, used through the `use_replication` hook. Every node
   registers `ReplicatorActor`; tests in `tests/replication.rs`.
