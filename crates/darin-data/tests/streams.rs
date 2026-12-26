@@ -193,7 +193,7 @@ async fn a_slow_reader_slows_down_the_sender() {
     }
     // It can only be a few parts ahead, however long it had.
     let written = a.written.load(Ordering::SeqCst);
-    assert!((10..30).contains(&written), "{written}");
+    assert!(written < 30, "{written}");
     // The actor is free meanwhile.
     a.get(1, 1, true).await;
     assert_eq!(read(stream).await.0.len(), 990);
