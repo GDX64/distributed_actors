@@ -1,0 +1,16 @@
+[package]
+name = "darin-data"
+description = "Streams of bytes between darin actors, beside their messages"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes = "1"
+darin = { path = "../darin" }
+futures-util = "0.3"
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

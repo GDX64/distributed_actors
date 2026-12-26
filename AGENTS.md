@@ -24,6 +24,11 @@ The name comes from Ricardo Darín, the actor who is in every movie.
   `simulation.rs` can run it with random faults from a seed: after changing
   it, run many seeds in release as described there. Tests of the real actors
   are in `tests/raft.rs`.
+- `crates/darin-data`: streams of bytes between actors, through the
+  `use_data_transport` hook, beside their messages and on a `DataTransport`
+  of their own. Each node gives a `DataNode` as a resource. It has
+  `InMemoryDataNetwork` for tests, and users bring the transport for a real
+  network; tests in `tests/streams.rs`.
 - `crates/darin-testkit`: `TestCtx`, to unit test an actor's `setup` and
   `handle` with no running actor. Built on `internals_for_tests_only`.
 - `crates/darin/src`:
@@ -58,7 +63,9 @@ Keep clippy at zero warnings and run `cargo fmt` before committing.
 
 - **Everything is remote.** Every interaction between actors is a serialized
   `Frame`, even on one node. Frames a node sends to itself skip the transport
-  but are still serialized. Don't add shortcuts for local actors.
+  but are still serialized. Don't add shortcuts for local actors. The one
+  thing that goes beside the frames is the content of a `darin-data` stream:
+  a message carries its id, and another transport its bytes.
 - **State changes only in `handle`**, which is synchronous and handles one
   message at a time. Async work goes in `ctx.spawn_task`, a future that may
   end in a message (`None` if it has nothing to say, for example because it
