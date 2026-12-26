@@ -52,6 +52,22 @@ The review did not cover the other crates.
   frames carry no protocol version. This matters once nodes run different
   binaries.
 
+## Improvements
+
+- [ ] **Spawn local actors without registering them.** (Added on 2026-12-26.)
+  `spawn_child` and `NodeCtx::spawn` know the actor's type at compile time,
+  but the type still has to be registered on the node. A hook that keeps its
+  state in an actor of its own, such as `use_replication` or `use_raft`, has
+  to ask its users to register that actor, which should be a private detail.
+  - A local spawn should use the type directly, and not add it to the
+    registry. Otherwise, whether another node can spawn the actor here would
+    depend on what was spawned here before. `register` would then mean one
+    thing: other nodes may spawn this actor here.
+  - `Frame::Spawn` only has the name of the type, also for local spawns, so
+    the node needs another way to get from the frame to the type. Args and
+    messages stay serialized.
+  - `spawn_child_on` with the node's own id should work like `spawn_child`.
+
 ## Suggested order
 
 The first two bugs come first: both silently lose behaviour that users rely
